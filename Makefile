@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir test-probe build-artifact-compat test-artifact-compat test-history-compat test-verdict-compat demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir test-probe build-artifact-compat test-artifact-compat test-history-compat test-verdict-compat test-trace-compat demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -79,6 +79,9 @@ test-history-compat: build-artifact-compat ## Compare Rust and Elixir history pa
 
 test-verdict-compat: build-artifact-compat ## Compare Rust and Elixir reservation verdict acceptance
 	$(PYTHON) scripts/check_artifact_compat.py verdict
+
+test-trace-compat: build-artifact-compat ## Compare Rust and Elixir failure trace acceptance
+	$(PYTHON) scripts/check_artifact_compat.py failure_trace
 
 test: test-plan test-rust test-elixir ## Run all starter tests
 

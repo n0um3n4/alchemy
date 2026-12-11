@@ -4,10 +4,12 @@ validate =
     ["history-payload"] -> &Alchemy.History.validate/1
     ["history"] -> &Alchemy.History.validate_envelope/1
     ["verdict"] -> &Alchemy.Verdict.validate_envelope/1
+    ["failure_trace"] -> &Alchemy.Trace.investigate_envelope/1
   end
 
 IO.stream(:stdio, :line)
 |> Enum.each(fn line ->
   result = line |> String.trim_trailing("\n") |> validate.()
-  IO.puts(if result == :ok, do: "accept", else: "reject")
+  accepted = result == :ok or match?({:ok, _}, result)
+  IO.puts(if accepted, do: "accept", else: "reject")
 end)

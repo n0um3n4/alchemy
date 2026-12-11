@@ -1,16 +1,19 @@
-//! Offline reference checker and artifact validators for reservation_once_v1.
-//! This models at-most-one effect, not eventual delivery or general linearizability.
+//! Offline artifact validators and reservation checker for the v1 duplication profile.
+//! The reservation model checks for at most one durable effect per order.
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, marker::PhantomData};
 
+mod trace;
 mod verdict;
+pub use trace::check_failure_trace_envelope;
 pub use verdict::check_verdict_envelope;
 
 const MODEL: &str = "reservation_once_v1";
 const MAX_BYTES: usize = 1_048_576;
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 // Derived structs also accept sequences. The contract requires JSON objects.
 #[derive(Deserialize)]
@@ -41,31 +44,40 @@ where
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HistoryEnvelope<'a> {
+struct AckcidentEnvelope<T> {
     schema_version: u32,
     kind: String,
     artifact_id: String,
     run_id: String,
     producer: String,
-    #[serde(borrow)]
-    payload: &'a RawValue,
+    payload: T,
 }
 
-/// Check a v1 history envelope and its exact JSON payload.
-pub fn check_history_envelope(bytes: &[u8]) -> Result<(String, Verdict), &'static str> {
+fn decode_ackcident_envelope<'de, T: Deserialize<'de>>(
+    bytes: &'de [u8],
+    kind: &str,
+    invalid: &'static str,
+) -> Result<AckcidentEnvelope<T>, &'static str> {
     if bytes.len() > MAX_BYTES {
         return Err("too_large");
     }
-    let JsonObject(envelope): JsonObject<HistoryEnvelope<'_>> =
-        serde_json::from_slice(bytes).map_err(|_| "invalid_history_envelope")?;
+    let JsonObject(envelope): JsonObject<AckcidentEnvelope<T>> =
+        serde_json::from_slice(bytes).map_err(|_| invalid)?;
     if envelope.schema_version != 1
-        || envelope.kind != "history"
+        || envelope.kind != kind
         || envelope.producer != "ackcident"
         || !valid_id(&envelope.artifact_id)
         || !valid_id(&envelope.run_id)
     {
-        return Err("invalid_history_envelope");
+        return Err(invalid);
     }
+    Ok(envelope)
+}
+
+/// Check a v1 history envelope and its exact JSON payload.
+pub fn check_history_envelope(bytes: &[u8]) -> Result<(String, Verdict), &'static str> {
+    let envelope: AckcidentEnvelope<&RawValue> =
+        decode_ackcident_envelope(bytes, "history", "invalid_history_envelope")?;
     let verdict = check(envelope.payload.get().as_bytes())?;
     Ok((envelope.artifact_id, verdict))
 }
@@ -143,7 +155,7 @@ pub fn check(input: &[u8]) -> Result<Verdict, &'static str> {
             .all(|x| valid_id(x))
             || !ids.insert(&op.op_id)
             || op.action != "reserve"
-            || op.end_tick > 9_007_199_254_740_991
+            || op.end_tick > MAX_SAFE_INTEGER
             || ends
                 .insert(&op.client_id, op.end_tick)
                 .is_some_and(|previous| previous >= op.start_tick)

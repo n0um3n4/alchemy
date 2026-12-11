@@ -1,4 +1,6 @@
-use alchemy_contracts::{check_history_envelope, check_verdict_envelope};
+use alchemy_contracts::{
+    check_failure_trace_envelope, check_history_envelope, check_verdict_envelope,
+};
 use std::io::{self, Read};
 use std::process::ExitCode;
 
@@ -13,6 +15,7 @@ fn main() -> ExitCode {
         .and_then(|_| match kind.as_deref() {
             Some("history") => check_history_envelope(&bytes).map(drop),
             Some("verdict") => check_verdict_envelope(&bytes).map(drop),
+            Some("failure_trace") => check_failure_trace_envelope(&bytes),
             _ => Err("unsupported_artifact_kind"),
         });
     match result {
