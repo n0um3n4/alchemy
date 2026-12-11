@@ -4,6 +4,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      reproduce:
+        description: Rebuild from a clean checkout and verify the Rust and ExUnit failure controls
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,5 +33,15 @@ jobs:
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - run: make deps
       - run: make doctor
+      - name: Record dependency manifests and Python validator version
+        run: |
+          sha256sum Cargo.lock requirements-dev.txt
+          python -c 'from importlib.metadata import version; print("jsonschema", version("jsonschema"))'
       - run: make ci
+      - name: Rebuild and verify test failure propagation
+        if: github.event_name == 'workflow_dispatch' && inputs.reproduce
+        run: |
+          make clean
+          make check
+          python scripts/check_test_failures.py
       - run: git diff --exit-code
