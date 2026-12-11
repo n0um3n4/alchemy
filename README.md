@@ -9,13 +9,13 @@
 
 A worker reserves stock, commits, and dies before acknowledging the message. A delivery retry creates a second reservation. Can the team prove it, explain it and demonstrate a fix?
 
-| Project | Role in the example | Implementation plan |
+| Project roadmap | Role in the example | Implementation |
 |---|---|---|
-| **Entropy** | Finds which worker depends on the changed store | [Rust](docs/servers/entropy/ROADMAP.md) |
-| **ACKcident** | Stops the test worker at a controlled checkpoint | [Rust and an Elixir demo](docs/servers/ackcident/ROADMAP.md) |
-| **Paradox** | Checks for two durable effects on one order | [Rust](docs/servers/paradox/ROADMAP.md) |
-| **Blackbox** | Locates the two recorded commits in a trace | [Elixir/OTP](docs/servers/blackbox/ROADMAP.md) |
-| **Synapse** | Delegates the investigation under an explicit tool grant | [Elixir/OTP](docs/servers/synapse/ROADMAP.md) |
+| [<img src="docs/assets/logos/entropy.png" width="64" height="64" alt=""><br>**Entropy**](docs/servers/entropy/ROADMAP.md) | Finds which worker depends on the changed store | Rust |
+| [<img src="docs/assets/logos/ackcident.png" width="64" height="64" alt=""><br>**ACKcident**](docs/servers/ackcident/ROADMAP.md) | Stops the test worker at a controlled checkpoint | Rust and an Elixir demo |
+| [<img src="docs/assets/logos/paradox.png" width="64" height="64" alt=""><br>**Paradox**](docs/servers/paradox/ROADMAP.md) | Checks for two durable effects on one order | Rust |
+| [<img src="docs/assets/logos/blackbox.png" width="64" height="64" alt=""><br>**Blackbox**](docs/servers/blackbox/ROADMAP.md) | Locates the two recorded commits in a trace | Elixir/OTP |
+| [<img src="docs/assets/logos/synapse.png" width="64" height="64" alt=""><br>**Synapse**](docs/servers/synapse/ROADMAP.md) | Delegates the investigation under an explicit tool grant | Elixir/OTP |
 
 ## Read the plan without installing compilers
 
