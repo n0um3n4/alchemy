@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io"] }
+serde = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "net", "time"] }
 

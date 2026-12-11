@@ -15,6 +15,7 @@ name = "alchemy-stdio-probe"
 version = "0.0.1"
 dependencies = [
  "rmcp",
+ "serde",
  "serde_json",
  "tokio",
 ]
