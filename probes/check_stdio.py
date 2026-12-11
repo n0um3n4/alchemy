@@ -11,6 +11,7 @@ LEGACY = "2025-11-25"
 PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 TIMEOUT = 10
+MAX_FRAME = 1024 * 1024
 
 
 async def send(process, frame, split=False):
@@ -45,7 +46,7 @@ async def exercise_deadline(process, slow):
     assert response["result"]["structuredContent"] == {"code": "deadline"}, response
 
 
-async def exercise_rust_cancellation(process, slow, call, meta):
+async def exercise_cancellation(process, slow, call, meta):
     await send(process, {"id": 8, "method": "tools/call", "params": slow})
     await send(process, {
         "method": "notifications/cancelled",
@@ -57,7 +58,17 @@ async def exercise_rust_cancellation(process, slow, call, meta):
     assert response["result"]["structuredContent"] == {"code": "deadline"}, response
     response = await request(process, 10, "tools/call", call)
     assert response["result"]["isError"] is False, response
-    print("Rust request cancellation and subsequent call passed")
+
+
+async def exercise_elixir_duplicates(process, call):
+    frame = json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": call})
+    frame = frame.replace('"id": "test_order-1"', r'"id": "test_order-1", "\u0069d": "other_order"')
+    process.stdin.write(frame.encode() + b"\n")
+    await asyncio.wait_for(process.stdin.drain(), TIMEOUT)
+    rejected = await receive(process)
+    assert rejected["id"] is None and rejected["error"]["code"] == -32700, rejected
+    valid = await request(process, 12, "tools/call", call)
+    assert valid["result"]["structuredContent"]["id"] == "test_order-1", valid
 
 
 async def exercise(label, command, cwd, version):
@@ -109,11 +120,9 @@ async def exercise(label, command, cwd, version):
 
         slow = {**call, "arguments": {"id": "test_deadline"}}
         await exercise_deadline(process, slow)
-        if label == "Rust":
-            await exercise_rust_cancellation(process, slow, call, meta)
-        else:
-            response = await request(process, 10, "tools/call", call)
-            assert response["result"]["structuredContent"] == expected, response
+        await exercise_cancellation(process, slow, call, meta)
+        if label == "Elixir":
+            await exercise_elixir_duplicates(process, call)
 
         process.stdin.close()
         remaining, stderr = await asyncio.wait_for(process.communicate(), TIMEOUT)
@@ -123,17 +132,38 @@ async def exercise(label, command, cwd, version):
         if process.returncode is None:
             process.kill()
             await process.wait()
-    print(f"{label} {version}: lifecycle, list, call, rejection, deadline and EOF passed")
+    print(f"{label} {version}: lifecycle, call, rejection, deadline, cancellation and EOF passed")
+
+
+async def exercise_elixir_frame_limit(command, cwd):
+    process = await asyncio.create_subprocess_exec(
+        *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(b"x" * (MAX_FRAME + 1) + b"\n"), TIMEOUT,
+        )
+        assert (process.returncode, stderr) == (1, b"probe_invalid_frame\n"), stderr
+        assert stdout == b"", stdout
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    print("Elixir: rejected an oversized frame with a bounded diagnostic")
 
 
 async def main():
     servers = (
         ("Rust", [str(ROOT / "target/debug/alchemy-stdio-probe")], ROOT),
-        ("Elixir", ["mix", "run", "--no-compile", "stdio.exs"], ROOT / "probes/elixir"),
+        ("Elixir", ["elixir", "--erl", "-noinput", "-S", "mix", "run", "--no-compile", "stdio.exs"],
+         ROOT / "probes/elixir"),
     )
     for label, command, cwd in servers:
         for version in (MODERN, LEGACY):
             await exercise(label, command, cwd, version)
+        if label == "Elixir":
+            await exercise_elixir_frame_limit(command, cwd)
 
 
 if __name__ == "__main__":
