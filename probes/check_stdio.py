@@ -39,6 +39,27 @@ async def request(process, request_id, method, params, *, split=False):
     return response
 
 
+async def exercise_deadline(process, slow):
+    response = await request(process, 7, "tools/call", slow)
+    assert response["result"]["isError"] is True, response
+    assert response["result"]["structuredContent"] == {"code": "deadline"}, response
+
+
+async def exercise_rust_cancellation(process, slow, call, meta):
+    await send(process, {"id": 8, "method": "tools/call", "params": slow})
+    await send(process, {
+        "method": "notifications/cancelled",
+        "params": {**meta, "requestId": 8},
+    })
+    # The second slow request keeps the connection open past the cancelled
+    # request's deadline. A stray result for 8 fails the response ID check.
+    response = await request(process, 9, "tools/call", slow)
+    assert response["result"]["structuredContent"] == {"code": "deadline"}, response
+    response = await request(process, 10, "tools/call", call)
+    assert response["result"]["isError"] is False, response
+    print("Rust request cancellation and subsequent call passed")
+
+
 async def exercise(label, command, cwd, version):
     process = await asyncio.create_subprocess_exec(
         *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
@@ -86,6 +107,14 @@ async def exercise(label, command, cwd, version):
             recovered = await receive(process)
         assert recovered["id"] == 6 and recovered["result"]["structuredContent"] == expected
 
+        slow = {**call, "arguments": {"id": "test_deadline"}}
+        await exercise_deadline(process, slow)
+        if label == "Rust":
+            await exercise_rust_cancellation(process, slow, call, meta)
+        else:
+            response = await request(process, 10, "tools/call", call)
+            assert response["result"]["structuredContent"] == expected, response
+
         process.stdin.close()
         remaining, stderr = await asyncio.wait_for(process.communicate(), TIMEOUT)
         assert process.returncode == 0, (label, version, process.returncode, stderr)
@@ -94,7 +123,7 @@ async def exercise(label, command, cwd, version):
         if process.returncode is None:
             process.kill()
             await process.wait()
-    print(f"{label} {version}: discovery or initialization, list, call, rejection and EOF passed")
+    print(f"{label} {version}: lifecycle, list, call, rejection, deadline and EOF passed")
 
 
 async def main():

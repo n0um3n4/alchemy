@@ -1,5 +1,6 @@
 require Logger
 Logger.configure(level: :none)
+Process.flag(:trap_exit, true)
 
 owner = self()
 
@@ -18,5 +19,10 @@ owner = self()
   Supervisor.start_link([{Alchemy.StdioProbe.Server, transport: :stdio}], strategy: :one_for_one)
 
 receive do
-  :stdio_eof -> Supervisor.stop(supervisor)
+  :stdio_eof ->
+    System.stop(0)
+
+  {:EXIT, ^supervisor, _reason} ->
+    IO.puts(:stderr, "probe_transport_failed")
+    System.stop(1)
 end
