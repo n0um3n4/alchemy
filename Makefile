@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir demo check ci release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -78,6 +78,9 @@ check: ## Run all starter checks in a stable order
 ci: check ## Add optimized Rust tests and verify the CSV is current
 	cargo test --workspace --locked --release
 	$(PYTHON) scripts/plan.py fresh
+
+source-audit: ## Inspect the starter source archive and list Rust dependency licenses
+	$(PYTHON) scripts/check_source_archive.py
 
 release-check: ## Block on unfinished stories or missing reviewed evidence, never publish
 	$(PYTHON) scripts/plan.py release
