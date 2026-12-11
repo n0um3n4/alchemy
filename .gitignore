@@ -10,6 +10,9 @@
 /elixir/blackbox/deps/
 /elixir/blackbox/erl_crash.dump
 /elixir/blackbox/blackbox
+/elixir/synapse/_build/
+/elixir/synapse/deps/
+/elixir/synapse/erl_crash.dump
 /probes/elixir/_build/
 /probes/elixir/deps/
 /probes/elixir/erl_crash.dump
