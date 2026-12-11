@@ -1,10 +1,13 @@
-//! Offline reference checker for the reservation_once_v1 fixture payload.
+//! Offline reference checker and artifact validators for reservation_once_v1.
 //! This models at-most-one effect, not eventual delivery or general linearizability.
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, marker::PhantomData};
+
+mod verdict;
+pub use verdict::check_verdict_envelope;
 
 const MODEL: &str = "reservation_once_v1";
 const MAX_BYTES: usize = 1_048_576;

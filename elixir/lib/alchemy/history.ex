@@ -1,12 +1,16 @@
 defmodule Alchemy.History do
   @moduledoc "Independently validates synthetic reservation histories for M1.3."
 
+  alias Alchemy.Artifact
+
   @max_tick 9_007_199_254_740_991
-  @id ~r/\A[A-Za-z0-9_-]{1,64}\z/
 
   @spec validate(binary()) :: :ok | {:error, :invalid_history}
   def validate(input) do
-    with {:ok, payload} <- decode(input), do: validate_payload(payload)
+    case Artifact.decode(input) do
+      {:ok, payload} -> validate_payload(payload)
+      {:error, :invalid_artifact} -> {:error, :invalid_history}
+    end
   end
 
   @spec validate_envelope(binary()) :: :ok | {:error, :invalid_history}
@@ -20,33 +24,13 @@ defmodule Alchemy.History do
             "run_id" => run,
             "payload" => payload
           } = envelope}
-         when map_size(envelope) == 6 <- decode(input),
-         true <- valid_id?(artifact) and valid_id?(run) do
+         when map_size(envelope) == 6 <- Artifact.decode(input),
+         true <- Artifact.valid_id?(artifact) and Artifact.valid_id?(run) do
       validate_payload(payload)
     else
       _ -> {:error, :invalid_history}
     end
   end
-
-  defp decode(input) when is_binary(input) and byte_size(input) <= 1_048_576 do
-    case JSON.decode(input, nil,
-           object_start: fn _ -> %{} end,
-           object_push: fn key, value, object ->
-             if Map.has_key?(object, key), do: throw(:invalid_history)
-             Map.put(object, key, value)
-           end,
-           object_finish: fn object, outer -> {object, outer} end
-         ) do
-      {value, _, ""} -> {:ok, value}
-      _ -> {:error, :invalid_history}
-    end
-  rescue
-    ArgumentError -> {:error, :invalid_history}
-  catch
-    :throw, :invalid_history -> {:error, :invalid_history}
-  end
-
-  defp decode(_), do: {:error, :invalid_history}
 
   defp validate_payload(
          %{"model" => "reservation_once_v1", "complete" => complete, "operations" => ops} =
@@ -75,13 +59,11 @@ defmodule Alchemy.History do
        )
        when map_size(operation) == 8 and is_integer(first) and is_integer(last) and
               first >= 0 and first < last and last <= @max_tick do
-    Enum.all?([id, client, key], &valid_id?/1) and
+    Enum.all?([id, client, key], &Artifact.valid_id?/1) and
       {outcome, result} in [{"unknown", nil}, {"aborted", 0}, {"committed", 0}, {"committed", 1}]
   end
 
   defp valid_operation?(_), do: false
-
-  defp valid_id?(id), do: is_binary(id) and Regex.match?(@id, id)
 
   defp valid_sequence?(ops) do
     ops

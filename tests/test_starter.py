@@ -84,6 +84,21 @@ class ContractTest(unittest.TestCase):
         op["result"] = None
         self.assertTrue(validator.is_valid(data["art_history"]))
 
+    def test_verdict_requires_consistent_reason_and_witnesses(self):
+        data = demo.fixtures()
+        validator = demo.validate(data)
+        for change in (
+            {"verdict": "satisfied"},
+            {"reason": "no_duplicate"},
+            {"witness_op_ids": ["op_1"]},
+            {"witness_op_ids": ["op_1", "op_1"]},
+            {"verdict": "inconclusive", "reason": "budget_exhausted"},
+        ):
+            with self.subTest(change=change):
+                item = deepcopy(data["art_verdict"])
+                item["payload"].update(change)
+                self.assertFalse(validator.is_valid(item))
+
 
 class ReleaseTest(unittest.TestCase):
     def setUp(self):
