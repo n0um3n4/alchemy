@@ -60,14 +60,18 @@ async def exercise_cancellation(process, slow, call, meta):
     assert response["result"]["isError"] is False, response
 
 
-async def exercise_elixir_duplicates(process, call):
+async def exercise_duplicate_key(process, call):
     frame = json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": call})
     frame = frame.replace('"id": "test_order-1"', r'"id": "test_order-1", "\u0069d": "other_order"')
     process.stdin.write(frame.encode() + b"\n")
-    await asyncio.wait_for(process.stdin.drain(), TIMEOUT)
+    await send(process, {"id": 12, "method": "tools/call", "params": call})
     rejected = await receive(process)
-    assert rejected["id"] is None and rejected["error"]["code"] == -32700, rejected
-    valid = await request(process, 12, "tools/call", call)
+    if rejected["id"] is None:
+        assert rejected["error"]["code"] == -32700, rejected
+        valid = await receive(process)
+    else:
+        valid = rejected
+    assert valid["id"] == 12, valid
     assert valid["result"]["structuredContent"]["id"] == "test_order-1", valid
 
 
@@ -121,8 +125,15 @@ async def exercise(label, command, cwd, version):
         slow = {**call, "arguments": {"id": "test_deadline"}}
         await exercise_deadline(process, slow)
         await exercise_cancellation(process, slow, call, meta)
-        if label == "Elixir":
-            await exercise_elixir_duplicates(process, call)
+        await exercise_duplicate_key(process, call)
+
+        frame = json.dumps({
+            "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": call,
+        }).encode()
+        process.stdin.write(frame.ljust(MAX_FRAME, b" ") + b"\n")
+        await asyncio.wait_for(process.stdin.drain(), TIMEOUT)
+        boundary = await receive(process)
+        assert boundary["id"] == 13 and boundary["result"]["structuredContent"] == expected
 
         process.stdin.close()
         remaining, stderr = await asyncio.wait_for(process.communicate(), TIMEOUT)
@@ -132,10 +143,10 @@ async def exercise(label, command, cwd, version):
         if process.returncode is None:
             process.kill()
             await process.wait()
-    print(f"{label} {version}: lifecycle, call, rejection, deadline, cancellation and EOF passed")
+    print(f"{label} {version}: lifecycle, call, duplicate-key rejection, deadline, cancellation and EOF passed")
 
 
-async def exercise_elixir_frame_limit(command, cwd):
+async def exercise_frame_limit(label, command, cwd):
     process = await asyncio.create_subprocess_exec(
         *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -150,7 +161,7 @@ async def exercise_elixir_frame_limit(command, cwd):
         if process.returncode is None:
             process.kill()
             await process.wait()
-    print("Elixir: rejected an oversized frame with a bounded diagnostic")
+    print(f"{label}: rejected an oversized frame with a bounded diagnostic")
 
 
 async def main():
@@ -162,8 +173,7 @@ async def main():
     for label, command, cwd in servers:
         for version in (MODERN, LEGACY):
             await exercise(label, command, cwd, version)
-        if label == "Elixir":
-            await exercise_elixir_frame_limit(command, cwd)
+        await exercise_frame_limit(label, command, cwd)
 
 
 if __name__ == "__main__":

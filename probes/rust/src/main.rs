@@ -10,6 +10,9 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use std::{borrow::Cow, process::ExitCode, time::Duration};
+use strict_input::FrameError;
+
+mod strict_input;
 
 const NAME: &str = "alchemy_probe";
 const REVISION: &str = "probe_v1";
@@ -112,18 +115,39 @@ impl ServerHandler for Probe {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let (reader, writer) = stdio_pipes();
-    let transport = AsyncRwTransport::new(reader, writer).with_max_line_length(MAX_FRAME_BYTES);
-    match Probe.serve(transport).await {
-        Ok(service) => match service.waiting().await {
-            Ok(QuitReason::Closed | QuitReason::Cancelled) => ExitCode::SUCCESS,
-            _ => {
-                eprintln!("probe_transport_failed");
+    let (sdk_input, filter_output) = tokio::io::duplex(8192);
+    let transport =
+        AsyncRwTransport::new(sdk_input, writer).with_max_line_length(MAX_FRAME_BYTES + 1);
+    let server = async {
+        match Probe.serve(transport).await {
+            Ok(service) => match service.waiting().await {
+                Ok(QuitReason::Closed | QuitReason::Cancelled) => ExitCode::SUCCESS,
+                _ => {
+                    eprintln!("probe_transport_failed");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(_) => {
+                eprintln!("probe_start_failed");
                 ExitCode::FAILURE
             }
-        },
-        Err(_) => {
-            eprintln!("probe_start_failed");
-            ExitCode::FAILURE
         }
+    };
+
+    tokio::pin!(server);
+    tokio::select! {
+        // Report a filter failure before the SDK observes closure of the pipe.
+        biased;
+        result = strict_input::forward(reader, filter_output, MAX_FRAME_BYTES) => match result {
+            Ok(()) => server.await,
+            Err(error) => {
+                match error {
+                    FrameError::Oversized => eprintln!("probe_invalid_frame"),
+                    FrameError::Transport => eprintln!("probe_transport_failed"),
+                }
+                ExitCode::FAILURE
+            },
+        },
+        result = &mut server => result,
     }
 }
