@@ -40,4 +40,15 @@ defmodule Alchemy.TraceTest do
       assert {:error, :invalid_trace} = check(rows)
     end
   end
+
+  test "sequence numbers and attempts must fit the safe integer range" do
+    max = 9_007_199_254_740_991
+    last_gap_tick = max - 1
+
+    assert {:ok, %{"gaps" => [%{"from" => 1, "to" => ^last_gap_tick}]}} =
+             check([commit(max, max)])
+
+    assert {:error, :invalid_trace} = check([commit(max + 1, 1)])
+    assert {:error, :invalid_trace} = check([commit(1, max + 1)])
+  end
 end
