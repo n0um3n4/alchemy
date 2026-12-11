@@ -1,7 +1,7 @@
 //! Embedded M1.2 storage experiment for synthetic reservation histories.
 //! The host supplies the scope, private database location, quota, and clock.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -9,6 +9,7 @@ use std::path::Path;
 
 const MAX_BYTES: usize = 1024 * 1024;
 const RETENTION_SECONDS: i64 = 24 * 60 * 60;
+const VERDICT_RETENTION_SECONDS: i64 = 7 * RETENTION_SECONDS;
 const LEASE_SECONDS: i64 = 30;
 const SWEEP_LIMIT: u32 = 64;
 
@@ -84,6 +85,43 @@ impl ReadLease<'_> {
             .read_authorized(self.scope, self.id, now, Some(self.generation))
             .map(|(bytes, _)| bytes)
     }
+
+    /// Derive a reservation verdict and record its lineage under the same
+    /// transaction that checks the source lease.
+    pub fn publish_verdict(&self, id: &str, run_id: &str, now: i64) -> Result<()> {
+        if self.scope.owner != "paradox" || !valid_id(id) || !valid_id(run_id) {
+            return Err(StoreError::InvalidArtifact);
+        }
+        let tx = Transaction::new_unchecked(&self.store.conn, TransactionBehavior::Immediate)?;
+        let source = self.read(now)?;
+        let history: History<'_> =
+            serde_json::from_slice(&source).map_err(|_| StoreError::Unavailable)?;
+        let verdict = alchemy_contracts::check(history.payload.get().as_bytes())
+            .map_err(|_| StoreError::Unavailable)?;
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "kind": "verdict",
+            "artifact_id": id,
+            "run_id": run_id,
+            "producer": "paradox",
+            "input_ids": [self.id],
+            "payload": verdict,
+        }))
+        .map_err(|_| StoreError::Storage)?;
+        Store::validate_capacity(&tx, self.store.quota_bytes, self.scope, id, bytes.len())?;
+        let expires_at = now
+            .checked_add(VERDICT_RETENTION_SECONDS)
+            .ok_or(StoreError::Storage)?;
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        tx.execute(
+            "INSERT INTO verdicts (workspace, artifact_id, owner, expires_at, digest, bytes, history_id, history_generation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![self.scope.workspace, id, self.scope.owner, expires_at, digest.as_slice(),
+                bytes, self.id, self.generation],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 impl Store {
@@ -110,6 +148,18 @@ impl Store {
                 expires_at INTEGER,
                 PRIMARY KEY (workspace, artifact_id, reader),
                 FOREIGN KEY (workspace, artifact_id) REFERENCES histories (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS verdicts (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                digest BLOB NOT NULL CHECK (length(digest) = 32),
+                bytes BLOB CHECK (length(bytes) BETWEEN 1 AND 1048576),
+                history_id TEXT NOT NULL,
+                history_generation INTEGER NOT NULL CHECK (history_generation > 0),
+                PRIMARY KEY (workspace, artifact_id),
+                FOREIGN KEY (workspace, history_id) REFERENCES histories (workspace, artifact_id)
              ) STRICT;",
         )?;
         Ok(Self {
@@ -130,24 +180,13 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let existing: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM histories WHERE workspace = ?1 AND artifact_id = ?2)",
-            params![scope.workspace, history.artifact_id],
-            |row| row.get(0),
+        Self::validate_capacity(
+            &tx,
+            self.quota_bytes,
+            scope,
+            &history.artifact_id,
+            bytes.len(),
         )?;
-        if existing {
-            return Err(StoreError::DuplicateId);
-        }
-
-        let used: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(length(bytes)), 0) FROM histories WHERE workspace = ?1",
-            [&scope.workspace],
-            |row| row.get(0),
-        )?;
-        let size = i64::try_from(bytes.len()).map_err(|_| StoreError::InvalidArtifact)?;
-        if used > self.quota_bytes - size {
-            return Err(StoreError::QuotaExceeded);
-        }
         tx.execute(
             "INSERT INTO histories (workspace, artifact_id, owner, expires_at, digest, bytes)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -162,6 +201,63 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(history.artifact_id)
+    }
+
+    fn validate_capacity(
+        tx: &Transaction<'_>,
+        quota: i64,
+        scope: &Scope,
+        id: &str,
+        size: usize,
+    ) -> Result<()> {
+        let existing: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM histories WHERE workspace = ?1 AND artifact_id = ?2
+               UNION ALL SELECT 1 FROM verdicts WHERE workspace = ?1 AND artifact_id = ?2)",
+            params![scope.workspace, id],
+            |row| row.get(0),
+        )?;
+        if existing {
+            return Err(StoreError::DuplicateId);
+        }
+
+        let used: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(length(bytes)), 0) FROM (
+                 SELECT bytes FROM histories WHERE workspace = ?1
+                 UNION ALL SELECT bytes FROM verdicts WHERE workspace = ?1
+             )",
+            [&scope.workspace],
+            |row| row.get(0),
+        )?;
+        let size = i64::try_from(size).map_err(|_| StoreError::InvalidArtifact)?;
+        if used > quota - size {
+            return Err(StoreError::QuotaExceeded);
+        }
+        Ok(())
+    }
+
+    /// Resolve the verdict and its input against a single database snapshot.
+    pub fn read_verdict(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
+        if !valid_id(id) {
+            return Err(StoreError::Unavailable);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let (bytes, digest, history, generation): (Vec<u8>, Vec<u8>, String, i64) = tx
+            .query_row(
+                "SELECT bytes, digest, history_id, history_generation FROM verdicts
+                 WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3 AND expires_at > ?4
+                   AND length(bytes) BETWEEN 1 AND 1048576",
+                params![scope.workspace, id, scope.owner, now],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::Unavailable)?;
+        let computed: [u8; 32] = Sha256::digest(&bytes).into();
+        if computed.as_slice() != digest {
+            return Err(StoreError::Unavailable);
+        }
+        self.read_authorized(scope, &history, now, Some(generation))?;
+        tx.commit()?;
+        Ok(bytes)
     }
 
     /// An inaccessible, missing, expired, or corrupted history is unavailable.
@@ -287,8 +383,19 @@ impl Store {
              )",
             params![scope.workspace, scope.owner, now, SWEEP_LIMIT],
         )?;
+        let remaining =
+            SWEEP_LIMIT.saturating_sub(u32::try_from(released).map_err(|_| StoreError::Storage)?);
+        let verdicts = tx.execute(
+            "UPDATE verdicts SET bytes = NULL
+             WHERE rowid IN (
+                SELECT rowid FROM verdicts
+                WHERE workspace = ?1 AND owner = ?2 AND expires_at <= ?3 AND bytes IS NOT NULL
+                ORDER BY expires_at, artifact_id LIMIT ?4
+             )",
+            params![scope.workspace, scope.owner, now, remaining],
+        )?;
         tx.commit()?;
-        Ok(released)
+        Ok(released + verdicts)
     }
 }
 
@@ -323,6 +430,91 @@ mod tests {
 
     const NAIVE: &[u8] = include_bytes!("../../../examples/duplication/art_history.json");
     const FIXED: &[u8] = include_bytes!("../../../examples/duplication/art_history_fixed.json");
+
+    #[test]
+    fn verdicts_match_the_fixture_and_are_unavailable_after_source_revocation() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let path = dir.path().join("store.db");
+        let mut writer = Store::open(&path, 8192)?;
+        let reader = Store::open(&path, 8192)?;
+        let owner = Scope::new("demo", "ackcident")?;
+        let checker = Scope::new("demo", "paradox")?;
+        let unrelated = Scope::new("demo", "blackbox")?;
+        let history = writer.publish_history(&owner, NAIVE, 0)?;
+        writer.grant_read(&owner, &checker, &history, 1, 100)?;
+        let lease = reader.lease_history(&checker, &history, 2)?;
+        lease.publish_verdict("art_verdict", "run_par_1", 3)?;
+        let expected: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../examples/duplication/art_verdict.json"
+        ))
+        .map_err(|_| StoreError::InvalidArtifact)?;
+        let bytes = reader.read_verdict(&checker, "art_verdict", 4)?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).ok(),
+            Some(expected)
+        );
+        assert_eq!(
+            reader.read_verdict(&unrelated, "art_verdict", 4),
+            Err(StoreError::Unavailable)
+        );
+        assert_eq!(
+            lease.publish_verdict("art_history", "other_run", 4),
+            Err(StoreError::DuplicateId)
+        );
+
+        writer.revoke_read(&owner, &checker, &history)?;
+        assert_eq!(
+            lease.publish_verdict("art_new", "other_run", 5),
+            Err(StoreError::Unavailable)
+        );
+        assert_eq!(
+            reader.read_verdict(&checker, "art_verdict", 5),
+            Err(StoreError::Unavailable)
+        );
+        writer.grant_read(&owner, &checker, &history, 6, 100)?;
+        assert_eq!(
+            reader.read_verdict(&checker, "art_verdict", 7),
+            Err(StoreError::Unavailable)
+        );
+        let fresh = reader.lease_history(&checker, &history, 7)?;
+        fresh.publish_verdict("art_new", "other_run", 8)?;
+        assert!(reader.read_verdict(&checker, "art_new", 9).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn verdict_and_history_share_quota_and_expired_verdict_ids_stay_reserved() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let path = dir.path().join("store.db");
+        let mut writer = Store::open(&path, NAIVE.len() as u32)?;
+        let reader = Store::open(&path, NAIVE.len() as u32)?;
+        let owner = Scope::new("demo", "ackcident")?;
+        let checker = Scope::new("demo", "paradox")?;
+        let history = writer.publish_history(&owner, NAIVE, 0)?;
+        writer.grant_read(&owner, &checker, &history, 1, 100)?;
+        assert_eq!(
+            reader
+                .lease_history(&checker, &history, 2)?
+                .publish_verdict("verdict", "run", 3),
+            Err(StoreError::QuotaExceeded)
+        );
+        drop(reader);
+        let reader = Store::open(&path, 8192)?;
+        reader
+            .lease_history(&checker, &history, 2)?
+            .publish_verdict("verdict", "run", 3)?;
+        assert_eq!(
+            writer.sweep_expired(&checker, VERDICT_RETENTION_SECONDS + 3)?,
+            1
+        );
+        let bytes: Option<Vec<u8>> = writer.conn.query_row(
+            "SELECT bytes FROM verdicts WHERE workspace = 'demo' AND artifact_id = 'verdict'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(bytes, None);
+        Ok(())
+    }
 
     #[test]
     fn read_grants_are_limited_to_one_artifact_and_principal() -> Result<()> {
