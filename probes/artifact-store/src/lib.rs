@@ -9,6 +9,7 @@ use std::path::Path;
 
 const MAX_BYTES: usize = 1024 * 1024;
 const RETENTION_SECONDS: i64 = 24 * 60 * 60;
+const LEASE_SECONDS: i64 = 30;
 const SWEEP_LIMIT: u32 = 64;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,12 +65,34 @@ pub struct Store {
     quota_bytes: i64,
 }
 
+/// A short-lived authorization handle. The store checks access again on use.
+pub struct ReadLease<'a> {
+    store: &'a Store,
+    scope: &'a Scope,
+    id: &'a str,
+    generation: i64,
+    issued_at: i64,
+    expires_at: i64,
+}
+
+impl ReadLease<'_> {
+    pub fn read(&self, now: i64) -> Result<Vec<u8>> {
+        if !(self.issued_at..self.expires_at).contains(&now) {
+            return Err(StoreError::Unavailable);
+        }
+        self.store
+            .read_authorized(self.scope, self.id, now, Some(self.generation))
+            .map(|(bytes, _)| bytes)
+    }
+}
+
 impl Store {
     /// Open a probe database under an operator-controlled private directory.
     pub fn open(path: &Path, quota_bytes: u32) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(
             "PRAGMA synchronous = FULL;
+             PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS histories (
                 workspace TEXT NOT NULL,
                 artifact_id TEXT NOT NULL,
@@ -78,6 +101,15 @@ impl Store {
                 digest BLOB NOT NULL CHECK (length(digest) = 32),
                 bytes BLOB CHECK (length(bytes) BETWEEN 1 AND 1048576),
                 PRIMARY KEY (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS history_read_grants (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                reader TEXT NOT NULL,
+                generation INTEGER NOT NULL CHECK (generation > 0),
+                expires_at INTEGER,
+                PRIMARY KEY (workspace, artifact_id, reader),
+                FOREIGN KEY (workspace, artifact_id) REFERENCES histories (workspace, artifact_id)
              ) STRICT;",
         )?;
         Ok(Self {
@@ -134,17 +166,101 @@ impl Store {
 
     /// An inaccessible, missing, expired, or corrupted history is unavailable.
     pub fn read_history(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
+        self.read_authorized(scope, id, now, None)
+            .map(|(bytes, _)| bytes)
+    }
+
+    pub fn lease_history<'a>(
+        &'a self,
+        scope: &'a Scope,
+        id: &'a str,
+        now: i64,
+    ) -> Result<ReadLease<'a>> {
+        let expires_at = now
+            .checked_add(LEASE_SECONDS)
+            .ok_or(StoreError::Unavailable)?;
+        let (_, generation) = self.read_authorized(scope, id, now, None)?;
+        Ok(ReadLease {
+            store: self,
+            scope,
+            id,
+            generation,
+            issued_at: now,
+            expires_at,
+        })
+    }
+
+    /// The artifact owner may grant one other principal in the same workspace
+    /// access to one history. Renewing a grant invalidates earlier leases.
+    pub fn grant_read(
+        &self,
+        owner: &Scope,
+        reader: &Scope,
+        id: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<()> {
+        if owner.workspace != reader.workspace
+            || owner.owner == reader.owner
+            || !valid_id(id)
+            || expires_at <= now
+        {
+            return Err(StoreError::Unavailable);
+        }
+        let changed = self.conn.execute(
+            "INSERT INTO history_read_grants (workspace, artifact_id, reader, generation, expires_at)
+             SELECT workspace, artifact_id, ?4, 1, MIN(expires_at, ?6) FROM histories
+             WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3
+               AND bytes IS NOT NULL AND expires_at > ?5
+             ON CONFLICT (workspace, artifact_id, reader) DO UPDATE SET
+                generation = history_read_grants.generation + 1, expires_at = excluded.expires_at",
+            params![owner.workspace, id, owner.owner, reader.owner, now, expires_at],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Revocation is idempotent. Keep the generation so that a later grant
+    /// cannot make a previously issued lease valid again.
+    pub fn revoke_read(&self, owner: &Scope, reader: &Scope, id: &str) -> Result<()> {
+        if owner.workspace != reader.workspace || !valid_id(id) {
+            return Err(StoreError::Unavailable);
+        }
+        self.conn.execute(
+            "UPDATE history_read_grants SET expires_at = NULL
+             WHERE workspace = ?1 AND artifact_id = ?2 AND reader = ?4
+               AND EXISTS (SELECT 1 FROM histories
+                    WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3)",
+            params![owner.workspace, id, owner.owner, reader.owner],
+        )?;
+        Ok(())
+    }
+
+    fn read_authorized(
+        &self,
+        scope: &Scope,
+        id: &str,
+        now: i64,
+        expected_generation: Option<i64>,
+    ) -> Result<(Vec<u8>, i64)> {
         if !valid_id(id) {
             return Err(StoreError::Unavailable);
         }
-        let (bytes, stored_digest): (Vec<u8>, Vec<u8>) = self
+        let (bytes, stored_digest, generation): (Vec<u8>, Vec<u8>, i64) = self
             .conn
             .query_row(
-                "SELECT bytes, digest FROM histories
-                 WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3 AND expires_at > ?4
-                   AND length(bytes) BETWEEN 1 AND 1048576 AND length(digest) = 32",
-                params![scope.workspace, id, scope.owner, now],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT h.bytes, h.digest, CASE WHEN h.owner = ?3 THEN 0 ELSE g.generation END
+                 FROM histories AS h
+                 LEFT JOIN history_read_grants AS g
+                   ON g.workspace = h.workspace AND g.artifact_id = h.artifact_id AND g.reader = ?3
+                 WHERE h.workspace = ?1 AND h.artifact_id = ?2 AND h.expires_at > ?4
+                   AND (h.owner = ?3 OR g.expires_at > ?4)
+                   AND (?5 IS NULL OR ?5 = CASE WHEN h.owner = ?3 THEN 0 ELSE g.generation END)
+                   AND length(h.bytes) BETWEEN 1 AND 1048576 AND length(h.digest) = 32",
+                params![scope.workspace, id, scope.owner, now, expected_generation],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
             .ok_or(StoreError::Unavailable)?;
@@ -152,7 +268,7 @@ impl Store {
         if digest.as_slice() != stored_digest {
             return Err(StoreError::Unavailable);
         }
-        Ok(bytes)
+        Ok((bytes, generation))
     }
 
     /// Release expired payload quota in bounded batches. Keep each ID reserved
@@ -207,6 +323,71 @@ mod tests {
 
     const NAIVE: &[u8] = include_bytes!("../../../examples/duplication/art_history.json");
     const FIXED: &[u8] = include_bytes!("../../../examples/duplication/art_history_fixed.json");
+
+    #[test]
+    fn read_grants_are_limited_to_one_artifact_and_principal() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let owner = Scope::new("demo", "ackcident")?;
+        let reader = Scope::new("demo", "paradox")?;
+        let other = Scope::new("other", "paradox")?;
+        let third_party = Scope::new("demo", "blackbox")?;
+        let mut store = Store::open(&dir.path().join("store.db"), 8192)?;
+        let id = store.publish_history(&owner, NAIVE, 0)?;
+        let fixed = store.publish_history(&owner, FIXED, 0)?;
+
+        assert_eq!(
+            store.grant_read(&owner, &other, &id, 1, 9),
+            Err(StoreError::Unavailable)
+        );
+        store.grant_read(&owner, &reader, &id, 1, 9)?;
+        assert_eq!(store.read_history(&reader, &id, 8)?, NAIVE);
+        assert_eq!(
+            store.read_history(&reader, &fixed, 8),
+            Err(StoreError::Unavailable)
+        );
+        assert_eq!(
+            store.read_history(&other, &id, 8),
+            Err(StoreError::Unavailable)
+        );
+        assert_eq!(
+            store.grant_read(&reader, &third_party, &id, 8, 9),
+            Err(StoreError::Unavailable)
+        );
+        store.revoke_read(&third_party, &reader, &id)?;
+        assert_eq!(store.read_history(&reader, &id, 8)?, NAIVE);
+        assert_eq!(
+            store.read_history(&reader, &id, 9),
+            Err(StoreError::Unavailable)
+        );
+        assert_eq!(store.read_history(&owner, &id, 9)?, NAIVE);
+        Ok(())
+    }
+
+    #[test]
+    fn a_lease_observes_cross_connection_revocation_and_never_revives() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let owner = Scope::new("demo", "ackcident")?;
+        let reader = Scope::new("demo", "paradox")?;
+        let path = dir.path().join("store.db");
+        let mut writer = Store::open(&path, 8192)?;
+        let observer = Store::open(&path, 8192)?;
+        let id = writer.publish_history(&owner, NAIVE, 0)?;
+        writer.grant_read(&owner, &reader, &id, 1, 100)?;
+        let lease = observer.lease_history(&reader, &id, 2)?;
+        assert_eq!(lease.read(3)?, NAIVE);
+        assert_eq!(lease.read(1), Err(StoreError::Unavailable));
+        assert_eq!(lease.read(32), Err(StoreError::Unavailable));
+        writer.revoke_read(&owner, &reader, &id)?;
+        assert_eq!(lease.read(4), Err(StoreError::Unavailable));
+        assert_eq!(
+            observer.read_history(&reader, &id, 4),
+            Err(StoreError::Unavailable)
+        );
+        writer.grant_read(&owner, &reader, &id, 5, 100)?;
+        assert_eq!(lease.read(6), Err(StoreError::Unavailable));
+        assert_eq!(observer.lease_history(&reader, &id, 6)?.read(7)?, NAIVE);
+        Ok(())
+    }
 
     #[test]
     fn publication_survives_reopen_and_preserves_exact_bytes() -> Result<()> {
