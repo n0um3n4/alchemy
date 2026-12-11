@@ -51,16 +51,16 @@ One person can fill several roles. Arrange an independent review for security bo
 
 Entry requires a maintainer and a clean checkout. The included scaffolding is a starting point. Close these stories against the team's real CI environment.
 
-- [ ] **M0.1** As a contributor, I can build from a clean Linux runner and a second clean checkout.
+- [x] **M0.1** As a contributor, I can build from a clean Linux runner and a second clean checkout.
   - Record tool versions, lockfiles and two successful `make check` runs. Delete local build products and repeat. Prove a failing Rust test and a failing ExUnit test each stop CI.
-- [ ] **M0.2** As a maintainer, I can review a small vertical change and trace its decisions.
+- [x] **M0.2** As a maintainer, I can review a small vertical change and trace its decisions.
   - Merge a sample fixture correction from a local branch after checks pass. Record its story ID, conventional commit, regression, reviewed diff and rollback note. Push main to GitHub and verify CI. Verify no direct release from a feature branch.
 - [ ] **M0.3** As a data owner, I can run all examples without exposing client data.
   - Approve the synthetic corpus, inventory its origins, add a redaction sentinel and a secret scan. Fail a controlled test containing a marked dummy value in a log, snapshot or artifact.
-- [ ] **M0.4** As a release owner, I can identify what we distribute.
+- [x] **M0.4** As a release owner, I can identify what we distribute.
   - Record Unlicense metadata, inspect resolved dependency licenses, separate model rights from code rights and verify that build caches, sample secrets and model weights are absent from the distribution.
 
-**Exit** A reviewed build log, test-failure demonstration, data inventory and license report.
+**Exit** A reviewed build log, test-failure demonstration, data inventory and license report. See the [M0 qualification record](docs/engineering/m0-evidence.md).
 
 ## M1 Establish a shared protocol
 
