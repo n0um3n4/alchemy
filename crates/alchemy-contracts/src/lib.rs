@@ -1,16 +1,78 @@
 //! Offline reference checker for the reservation_once_v1 fixture payload.
 //! This models at-most-one effect, not eventual delivery or general linearizability.
-use serde::{Deserialize, Serialize};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
+use std::{fmt, marker::PhantomData};
 
 const MODEL: &str = "reservation_once_v1";
+const MAX_BYTES: usize = 1_048_576;
+
+// Derived structs also accept sequences. The contract requires JSON objects.
+#[derive(Deserialize)]
+#[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
+struct JsonObject<T>(#[serde(deserialize_with = "deserialize_object")] T);
+
+fn deserialize_object<'de, D, T>(decoder: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct ObjectVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, fields: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(fields))
+        }
+    }
+
+    decoder.deserialize_map(ObjectVisitor(PhantomData))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryEnvelope<'a> {
+    schema_version: u32,
+    kind: String,
+    artifact_id: String,
+    run_id: String,
+    producer: String,
+    #[serde(borrow)]
+    payload: &'a RawValue,
+}
+
+/// Check a v1 history envelope and its exact JSON payload.
+pub fn check_history_envelope(bytes: &[u8]) -> Result<(String, Verdict), &'static str> {
+    if bytes.len() > MAX_BYTES {
+        return Err("too_large");
+    }
+    let JsonObject(envelope): JsonObject<HistoryEnvelope<'_>> =
+        serde_json::from_slice(bytes).map_err(|_| "invalid_history_envelope")?;
+    if envelope.schema_version != 1
+        || envelope.kind != "history"
+        || envelope.producer != "ackcident"
+        || !valid_id(&envelope.artifact_id)
+        || !valid_id(&envelope.run_id)
+    {
+        return Err("invalid_history_envelope");
+    }
+    let verdict = check(envelope.payload.get().as_bytes())?;
+    Ok((envelope.artifact_id, verdict))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct History {
     model: String,
     complete: bool,
-    operations: Vec<Operation>,
+    operations: Vec<JsonObject<Operation>>,
 }
 
 #[derive(Deserialize)]
@@ -20,10 +82,23 @@ struct Operation {
     client_id: String,
     key: String,
     action: String,
+    #[serde(deserialize_with = "normalize_integer_zero")]
     start_tick: u64,
+    #[serde(deserialize_with = "normalize_integer_zero")]
     end_tick: u64,
     outcome: String,
+    #[serde(deserialize_with = "normalize_integer_zero")]
     result: serde_json::Value,
+}
+
+// Both JSON spellings of integer zero have the same history semantics.
+fn normalize_integer_zero<'de, D, T>(decoder: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = <&RawValue>::deserialize(decoder)?.get();
+    serde_json::from_str(if value == "-0" { "0" } else { value }).map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -44,10 +119,11 @@ fn valid_id(value: &str) -> bool {
 /// Verify a bounded JSON history payload, returning only stable diagnostic codes.
 /// Validate every operation before publishing a result, including a violation.
 pub fn check(input: &[u8]) -> Result<Verdict, &'static str> {
-    if input.len() > 1_048_576 {
+    if input.len() > MAX_BYTES {
         return Err("too_large");
     }
-    let mut h: History = serde_json::from_slice(input).map_err(|_| "invalid_history")?;
+    let JsonObject(mut h): JsonObject<History> =
+        serde_json::from_slice(input).map_err(|_| "invalid_history")?;
     if h.model != MODEL || !(1..=2048).contains(&h.operations.len()) {
         return Err("unsupported_model_or_count");
     }
@@ -57,8 +133,8 @@ pub fn check(input: &[u8]) -> Result<Verdict, &'static str> {
     let mut ends = BTreeMap::new();
     let mut duplicate = Vec::new();
     let mut unknown = false;
-    h.operations.sort_by_key(|op| op.start_tick);
-    for op in &h.operations {
+    h.operations.sort_by_key(|JsonObject(op)| op.start_tick);
+    for JsonObject(op) in &h.operations {
         if ![&op.op_id, &op.client_id, &op.key]
             .iter()
             .all(|x| valid_id(x))

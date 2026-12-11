@@ -1,37 +1,65 @@
 defmodule Alchemy.History do
-  @moduledoc "Independently validates the synthetic reservation history payload for M1.3."
+  @moduledoc "Independently validates synthetic reservation histories for M1.3."
 
   @max_tick 9_007_199_254_740_991
   @id ~r/\A[A-Za-z0-9_-]{1,64}\z/
 
   @spec validate(binary()) :: :ok | {:error, :invalid_history}
-  def validate(input) when is_binary(input) and byte_size(input) <= 1_048_576 do
+  def validate(input) do
+    with {:ok, payload} <- decode(input), do: validate_payload(payload)
+  end
+
+  @spec validate_envelope(binary()) :: :ok | {:error, :invalid_history}
+  def validate_envelope(input) do
+    with {:ok,
+          %{
+            "schema_version" => 1,
+            "kind" => "history",
+            "producer" => "ackcident",
+            "artifact_id" => artifact,
+            "run_id" => run,
+            "payload" => payload
+          } = envelope}
+         when map_size(envelope) == 6 <- decode(input),
+         true <- valid_id?(artifact) and valid_id?(run) do
+      validate_payload(payload)
+    else
+      _ -> {:error, :invalid_history}
+    end
+  end
+
+  defp decode(input) when is_binary(input) and byte_size(input) <= 1_048_576 do
     case JSON.decode(input, nil,
            object_start: fn _ -> %{} end,
            object_push: fn key, value, object ->
-             if Map.has_key?(object, key), do: throw(:duplicate_history_field)
+             if Map.has_key?(object, key), do: throw(:invalid_history)
              Map.put(object, key, value)
            end,
            object_finish: fn object, outer -> {object, outer} end
          ) do
-      {%{"model" => "reservation_once_v1", "complete" => complete, "operations" => ops} = history,
-       _, ""}
-      when map_size(history) == 3 and is_boolean(complete) and is_list(ops) and
-             length(ops) in 1..2048 ->
-        if Enum.all?(ops, &valid_operation?/1) and valid_sequence?(ops),
-          do: :ok,
-          else: {:error, :invalid_history}
-
-      _ ->
-        {:error, :invalid_history}
+      {value, _, ""} -> {:ok, value}
+      _ -> {:error, :invalid_history}
     end
   rescue
     ArgumentError -> {:error, :invalid_history}
   catch
-    :throw, :duplicate_history_field -> {:error, :invalid_history}
+    :throw, :invalid_history -> {:error, :invalid_history}
   end
 
-  def validate(_), do: {:error, :invalid_history}
+  defp decode(_), do: {:error, :invalid_history}
+
+  defp validate_payload(
+         %{"model" => "reservation_once_v1", "complete" => complete, "operations" => ops} =
+           history
+       )
+       when map_size(history) == 3 and is_boolean(complete) and is_list(ops) and
+              length(ops) in 1..2048 do
+    if Enum.all?(ops, &valid_operation?/1) and valid_sequence?(ops),
+      do: :ok,
+      else: {:error, :invalid_history}
+  end
+
+  defp validate_payload(_), do: {:error, :invalid_history}
 
   defp valid_operation?(
          %{
