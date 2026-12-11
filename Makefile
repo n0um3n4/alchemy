@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir test-probe demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -63,6 +63,12 @@ test-rust: ## Run Rust unit and documentation tests
 
 test-elixir: ## Run ExUnit with warnings as errors
 	cd elixir && mix test --warnings-as-errors
+
+test-probe: ## Exercise the test-only MCP probes after fetching probes/elixir dependencies
+	cargo build --locked -p alchemy-stdio-probe
+	cd probes/elixir && mix compile --warnings-as-errors
+	$(PYTHON) probes/check_stdio.py
+	cargo test --locked -p alchemy-stdio-probe --test sdk_client -- --include-ignored
 
 test: test-plan test-rust test-elixir ## Run all starter tests
 
