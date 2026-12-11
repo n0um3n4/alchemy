@@ -30,7 +30,7 @@ make backlog
 make handbook
 ```
 
-Start with M0.1. The dependency graph in [the milestone manifest](planning/milestones.json) controls the next-work list and guards against accidentally removing stories. The handbook target builds a single Markdown reading copy under `dist/`. Use the product story IDs in pull requests. Edit the source Markdown checkboxes, then regenerate the CSV. The [design index](docs/INDEX.md) links eight RFCs and eight ADRs. Review proposed choices before implementing them.
+Start with M0.1. The dependency graph in [the milestone manifest](planning/milestones.json) controls the next-work list and guards against accidentally removing stories. The handbook target builds a single Markdown reading copy under `dist/`. Record story IDs in commit bodies. Edit the source Markdown checkboxes, then regenerate the CSV. The [design index](docs/INDEX.md) links eight RFCs and eight ADRs. Review proposed choices before implementing them.
 
 ## Run the offline example
 

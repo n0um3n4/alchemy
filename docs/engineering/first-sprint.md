@@ -5,7 +5,7 @@
 | Order | Story | Suggested branch | Deliverable and stop condition |
 |---|---|---|---|
 | 1 | M0.1 | `ci/m0.1-reproducibility` | Run `make ci` twice on fresh workers. Save exact versions and timings, and temporarily inject one failing test per language to demonstrate that CI blocks it. Remove deliberate failures. |
-| 2 | M0.2 | `docs/m0.2-review` | Turn on required checks and review. Exercise the pull request template with a single fixture change and verify rollback. |
+| 2 | M0.2 | `docs/m0.2-review` | Check one fixture correction on a local branch, merge it locally, push `main`, and verify CI and rollback. |
 | 3 | M0.3 | `test/m0.3-data-boundary` | Inventory every fixture generator and data source. Add log, screenshot and crash-report redaction regressions with marked dummy values. |
 | 4 | M0.4 | `build/m0.4-license-inventory` | Resolve dependency licenses, include required notices and inspect an archive built from a clean source commit. |
 | 5 | M1.1 | `feat/m1.1-stdio-probe` | Build one test-only `alchemy_probe` in each SDK. Return a bounded revision and echo a synthetic ID. Exercise modern discovery, legacy initialization and two separate clients. Keep the probe out of public tool lists. |

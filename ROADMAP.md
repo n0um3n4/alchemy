@@ -45,7 +45,7 @@ One person can fill several roles. Arrange an independent review for security bo
 
 **Solo route.** Ship an early developer preview of ACK-1 + PAR-1 after M1. Show a failing order and preserve its witness. Add BBX-1 to explain what happened, ENT-1 to select the relevant test and SYN-1 to coordinate a bounded workflow. A product may begin its beta after its own prototype passes. M2 and M3 are suite checkpoints, so an unfinished sibling need not idle another team. Reserve M4 for integration across five real processes. A failed candidate blocks the suite release.
 
-**How to track.** Each product plan has three milestones. The number after the product code is its local stage. For example, PAR-2 belongs to M3. Story IDs are permanent. Keep a short branch per story and split a risky change into several small pull requests. Check a box only after the indented test or review evidence exists. Use `make status` for an aggregate view, `make next` for unblocked stories and `make backlog` to refresh the CSV. Release evidence has a separate review under [the production criteria](docs/operations/production.md).
+**How to track.** Each product plan has three milestones. The number after the product code is its local stage. For example, PAR-2 belongs to M3. Story IDs are permanent. Use short-lived local branches for work that needs isolation and split risky changes into small, buildable commits. Check a box only after the indented test or review evidence exists. Use `make status` for an aggregate view, `make next` for unblocked stories and `make backlog` to refresh the CSV. Release evidence has a separate review under [the production criteria](docs/operations/production.md).
 
 ## M0 Reproduce the starting point
 
@@ -54,7 +54,7 @@ Entry requires a maintainer and a clean checkout. The included scaffolding is a 
 - [ ] **M0.1** As a contributor, I can build from a clean Linux runner and a second clean checkout.
   - Record tool versions, lockfiles and two successful `make check` runs. Delete local build products and repeat. Prove a failing Rust test and a failing ExUnit test each stop CI.
 - [ ] **M0.2** As a maintainer, I can review a small vertical change and trace its decisions.
-  - Enable protected main, required checks and review. Merge a sample fixture correction with a story ID, regression, reviewed diff and rollback note. Verify no direct release from a feature branch.
+  - Merge a sample fixture correction from a local branch after checks pass. Record its story ID, conventional commit, regression, reviewed diff and rollback note. Push main to GitHub and verify CI. Verify no direct release from a feature branch.
 - [ ] **M0.3** As a data owner, I can run all examples without exposing client data.
   - Approve the synthetic corpus, inventory its origins, add a redaction sentinel and a secret scan. Fail a controlled test containing a marked dummy value in a log, snapshot or artifact.
 - [ ] **M0.4** As a release owner, I can identify what we distribute.

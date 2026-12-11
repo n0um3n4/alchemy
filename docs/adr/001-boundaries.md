@@ -10,7 +10,7 @@ Users may need only a history checker. A fault-testing tool and an offline incid
 
 Build ACKcident, Paradox and Entropy as Rust executables in the root Cargo workspace. Add sibling service crates around small libraries as they become useful. Use Elixir/OTP releases for Blackbox and Synapse. Evolve the current Mix fixture project into shared contract code and add independently releasable applications during M1. The disposable OTP worker belongs to the lab bundle. Keep domain computations usable through a CLI or tests.
 
-Treat the shared protocol and fixtures as the integration surface. Do not bind Rust and Elixir through a native extension for v1. Distribute each product separately and publish an optional suite manifest. Place changes spanning both languages in the same pull request when they are one contract migration.
+Treat the shared protocol and fixtures as the integration surface. Do not bind Rust and Elixir through a native extension for v1. Distribute each product separately and publish an optional suite manifest. Integrate changes spanning both languages together when they are one contract migration.
 
 ## Alternatives and consequences
 
