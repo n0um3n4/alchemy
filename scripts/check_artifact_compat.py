@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 
 from demo import ROOT, fixtures
+from incident_report_vectors import incident_report_envelopes
 
 
 def history_payloads():
@@ -342,7 +343,7 @@ def compare(label, mode, rust_command, cases):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("history", "verdict", "failure_trace"), nargs="?")
+    parser.add_argument("kind", choices=("history", "verdict", "failure_trace", "incident_report"), nargs="?")
     kind = parser.parse_args().kind
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT,
@@ -358,6 +359,9 @@ def main():
     if kind in (None, "failure_trace"):
         compare("failure trace envelope", "failure_trace", [adapter, "failure_trace"],
                 list(failure_trace_envelopes()))
+    if kind in (None, "incident_report"):
+        compare("incident report envelope", "incident_report", [adapter, "incident_report"],
+                list(incident_report_envelopes()))
 
 
 if __name__ == "__main__":
