@@ -1,17 +1,5 @@
-use super::{JsonObject, MAX_BYTES, MODEL, valid_id};
+use super::{JsonObject, MODEL, SingleInputEnvelope, decode_single_input_envelope, valid_id};
 use serde::Deserialize;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope {
-    schema_version: u32,
-    kind: String,
-    artifact_id: String,
-    run_id: String,
-    producer: String,
-    input_ids: [String; 1],
-    payload: JsonObject<Payload>,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,23 +12,9 @@ struct Payload {
 
 /// Validate a v1 reservation verdict and return its artifact ID and declared history ID.
 pub fn check_verdict_envelope(bytes: &[u8]) -> Result<(String, String), &'static str> {
-    if bytes.len() > MAX_BYTES {
-        return Err("too_large");
-    }
-    let JsonObject(envelope): JsonObject<Envelope> =
-        serde_json::from_slice(bytes).map_err(|_| "invalid_verdict_envelope")?;
+    let envelope: SingleInputEnvelope<Payload> =
+        decode_single_input_envelope(bytes, "verdict", "paradox", "invalid_verdict_envelope")?;
     let [history_id] = envelope.input_ids;
-    if envelope.schema_version != 1
-        || envelope.kind != "verdict"
-        || envelope.producer != "paradox"
-        || !valid_id(&envelope.artifact_id)
-        || !valid_id(&envelope.run_id)
-        || !valid_id(&history_id)
-        || envelope.artifact_id == history_id
-    {
-        return Err("invalid_verdict_envelope");
-    }
-
     let JsonObject(payload) = envelope.payload;
     let consistent = match (
         payload.verdict.as_str(),

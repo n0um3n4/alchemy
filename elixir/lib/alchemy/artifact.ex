@@ -24,5 +24,24 @@ defmodule Alchemy.Artifact do
 
   def decode(_), do: {:error, :invalid_artifact}
 
+  def decode_single_input_envelope(input, kind, producer) do
+    with {:ok,
+          %{
+            "schema_version" => 1,
+            "kind" => ^kind,
+            "producer" => ^producer,
+            "artifact_id" => artifact,
+            "run_id" => run,
+            "input_ids" => [input_id],
+            "payload" => payload
+          } = envelope}
+         when map_size(envelope) == 7 <- decode(input),
+         true <- artifact != input_id and Enum.all?([artifact, run, input_id], &valid_id?/1) do
+      {:ok, input_id, payload}
+    else
+      _ -> {:error, :invalid_artifact}
+    end
+  end
+
   def valid_id?(id), do: is_binary(id) and Regex.match?(@id, id)
 end
