@@ -5,6 +5,7 @@ validate =
     ["history"] -> &Alchemy.History.validate_envelope/1
     ["verdict"] -> &Alchemy.Verdict.validate_envelope/1
     ["failure_trace"] -> &Alchemy.Trace.investigate_envelope/1
+    ["incident_report"] -> &Alchemy.IncidentReport.validate_envelope/1
   end
 
 IO.stream(:stdio, :line)

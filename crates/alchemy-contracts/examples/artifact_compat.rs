@@ -1,5 +1,6 @@
 use alchemy_contracts::{
-    check_failure_trace_envelope, check_history_envelope, check_verdict_envelope,
+    check_failure_trace_envelope, check_history_envelope, check_incident_report_envelope,
+    check_verdict_envelope,
 };
 use std::io::{self, Read};
 use std::process::ExitCode;
@@ -16,6 +17,7 @@ fn main() -> ExitCode {
             Some("history") => check_history_envelope(&bytes).map(drop),
             Some("verdict") => check_verdict_envelope(&bytes).map(drop),
             Some("failure_trace") => check_failure_trace_envelope(&bytes),
+            Some("incident_report") => check_incident_report_envelope(&bytes),
             _ => Err("unsupported_artifact_kind"),
         });
     match result {

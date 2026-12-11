@@ -20,6 +20,7 @@ Use the [roadmap](../ROADMAP.md) for sequencing and each product plan for detail
 - [Reservation history compatibility](engineering/history-compatibility.md)
 - [Reservation verdict compatibility](engineering/verdict-compatibility.md)
 - [Failure trace compatibility](engineering/trace-compatibility.md)
+- [Incident report compatibility](engineering/incident-report-compatibility.md)
 - [Contribution workflow](../CONTRIBUTING.md) and [agent guidance](../AGENTS.md)
 - [RFC template](templates/RFC.md) and [ADR template](templates/ADR.md)
 - [Safety and disclosure](../SECURITY.md) and [release evidence](operations/production.md)
