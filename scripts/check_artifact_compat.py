@@ -1,5 +1,6 @@
-"""Reproduce the M1.3 acceptance matrix for synthetic reservation histories."""
+"""Compare M1.3 artifact acceptance against a deterministic synthetic corpus."""
 
+import argparse
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ import subprocess
 from demo import ROOT, fixtures
 
 
-def vectors():
+def history_payloads():
     fixture = fixtures()["art_history"]["payload"]
     for variant in ("duplicate", "dedup", "unknown", "partial", "aborted"):
         for seed in range(5):
@@ -86,7 +87,7 @@ def vectors():
     yield "signed-zero-effect", True, encoded.replace(b'"result": 1', b'"result": -0', 1)
 
 
-def envelope_vectors(payload_cases):
+def history_envelopes(payload_cases):
     fixture = fixtures()["art_history"]
     for index, (name, accepted, payload) in enumerate(payload_cases):
         header = {key: value for key, value in fixture.items() if key != "payload"}
@@ -121,9 +122,106 @@ def envelope_vectors(payload_cases):
     yield "envelope-over-size-limit", False, encoded.ljust(max_bytes + 1)
 
 
-def compare(mode, binary, cases):
+def verdict_envelopes():
+    entries = fixtures()
+    fixture = entries["art_verdict"]
+    yield "naive-fixture", True, json.dumps(fixture).encode()
+    yield "fixed-fixture", True, json.dumps(entries["art_verdict_fixed"]).encode()
+
+    refs = (
+        ("v", "r", "h", "a", "b"),
+        ("VERDICT-2", "run_2", "history_2", "op_A", "op-B"),
+        ("v" * 64, "r" * 64, "h" * 64, "a" * 64, "b" * 64),
+        ("_", "-", "0", "x", "y"),
+        ("verdict-5", "run-5", "history-5", "witness_5a", "witness_5b"),
+    )
+    for status, reason in (
+        ("violated", "duplicate_effect"),
+        ("satisfied", "no_duplicate"),
+        ("inconclusive", "unknown_outcome"),
+        ("inconclusive", "incomplete_history"),
+        ("inconclusive", "budget_exhausted"),
+    ):
+        for index, (identifier, run, history, first, second) in enumerate(refs):
+            payload = {
+                **fixture["payload"],
+                "verdict": status,
+                "reason": reason,
+                "witness_op_ids": [first, second] if status == "violated" else [],
+            }
+            entry = {**fixture, "artifact_id": identifier, "run_id": run,
+                     "input_ids": [history], "payload": payload}
+            yield f"{reason}-{index}", True, json.dumps(entry).encode()
+
+    for name, field, value in (
+        ("wrong-kind", "kind", "history"),
+        ("wrong-producer", "producer", "ackcident"),
+        ("future-version", "schema_version", 2),
+        ("decimal-version", "schema_version", 1.0),
+        ("bool-version", "schema_version", True),
+        ("empty-artifact-id", "artifact_id", ""),
+        ("long-run-id", "run_id", "r" * 65),
+        ("path-parent", "input_ids", ["../history"]),
+        ("self-parent", "input_ids", [fixture["artifact_id"]]),
+        ("no-parent", "input_ids", []),
+        ("two-parents", "input_ids", ["art_history", "art_history_fixed"]),
+        ("string-parent", "input_ids", "art_history"),
+        ("extra-envelope-field", "extra", False),
+        ("null-payload", "payload", None),
+    ):
+        yield name, False, json.dumps({**fixture, field: value}).encode()
+
+    for name, updates in (
+        ("wrong-model", {"model": "register_v1"}),
+        ("unknown-status", {"verdict": "success"}),
+        ("unknown-reason", {"reason": "other"}),
+        ("violation-with-success-reason", {"reason": "no_duplicate"}),
+        ("success-with-violation-reason", {"verdict": "satisfied", "witness_op_ids": []}),
+        ("success-with-witnesses", {"verdict": "satisfied", "reason": "no_duplicate"}),
+        ("inconclusive-with-witnesses", {"verdict": "inconclusive", "reason": "unknown_outcome"}),
+        ("violation-without-witnesses", {"witness_op_ids": []}),
+        ("one-witness", {"witness_op_ids": ["op_1"]}),
+        ("three-witnesses", {"witness_op_ids": ["op_1", "op_2", "op_3"]}),
+        ("repeated-witness", {"witness_op_ids": ["op_1", "op_1"]}),
+        ("path-witness", {"witness_op_ids": ["op_1", "../op_2"]}),
+        ("boolean-witness", {"witness_op_ids": ["op_1", True]}),
+        ("null-witnesses", {"witness_op_ids": None}),
+        ("extra-payload-field", {"extra": 0}),
+    ):
+        entry = {**fixture, "payload": {**fixture["payload"], **updates}}
+        yield name, False, json.dumps(entry).encode()
+
+    yield "missing-parents", False, json.dumps(
+        {key: value for key, value in fixture.items() if key != "input_ids"}
+    ).encode()
+    payload_fields = ("model", "verdict", "reason", "witness_op_ids")
+    yield "positional-payload", False, json.dumps({
+        **fixture, "payload": [fixture["payload"][key] for key in payload_fields],
+    }).encode()
+    envelope_fields = (
+        "schema_version", "kind", "artifact_id", "run_id", "producer", "input_ids", "payload",
+    )
+    yield "positional-envelope", False, json.dumps([fixture[key] for key in envelope_fields]).encode()
+    encoded = json.dumps(fixture).encode()
+    yield "duplicate-parent-field", False, encoded.replace(
+        b'"input_ids": ["art_history"]', br'"input_ids": ["art_history"], "\u0069nput_ids": ["art_history"]',
+    )
+    yield "duplicate-status-field", False, encoded.replace(
+        b'"verdict": "violated"', br'"verdict": "violated", "\u0076erdict": "violated"',
+    )
+    yield "trailing-json", False, encoded + b" true"
+    yield "envelope-size-limit", True, encoded.ljust(1_048_576)
+    yield "envelope-over-size-limit", False, encoded.ljust(1_048_577)
+
+
+def compare(label, mode, rust_command, cases):
+    valid = sum(accepted for _, accepted, _ in cases)
+    rejected = len(cases) - valid
+    if min(valid, rejected) < 25:
+        raise SystemExit(f"{label} requires at least 25 accepted and 25 rejected vectors")
+
     elixir = subprocess.run(
-        ["mix", "run", "--no-compile", "history_compat.exs", mode], cwd=ROOT / "elixir",
+        ["mix", "run", "--no-compile", "artifact_compat.exs", mode], cwd=ROOT / "elixir",
         input=b"\n".join(data for _, _, data in cases) + b"\n",
         capture_output=True, check=True, timeout=30,
     )
@@ -133,9 +231,10 @@ def compare(mode, binary, cases):
 
     failures = []
     for (name, accepted, data), status in zip(cases, statuses, strict=True):
-        rust = subprocess.run([binary], input=data, capture_output=True, timeout=5)
+        rust = subprocess.run(rust_command, input=data, capture_output=True, timeout=5)
+        accept_output = bool(rust.stdout) if mode == "history-payload" else rust.stdout == b"accept\n"
         rust_matches = (
-            rust.returncode == 0 and bool(rust.stdout) and not rust.stderr
+            rust.returncode == 0 and accept_output and not rust.stderr
             if accepted
             else rust.returncode == 1 and not rust.stdout and bool(rust.stderr)
         )
@@ -144,20 +243,25 @@ def compare(mode, binary, cases):
             failures.append(f"{name} (expected {'accept' if accepted else 'reject'}, "
                             f"Rust exit {rust.returncode}, Elixir status {status!r})")
     if failures:
-        raise SystemExit("History compatibility failures:\n" + "\n".join(failures))
-    valid = sum(accepted for _, accepted, _ in cases)
-    print(f"M1.3 history {mode}: Rust and Elixir matched {valid} accepted and "
-          f"{len(cases) - valid} rejected vectors.")
+        raise SystemExit(f"{label} compatibility failures:\n" + "\n".join(failures))
+    print(f"M1.3 {label}: Rust and Elixir matched {valid} accepted and {rejected} rejected vectors.")
 
 
 def main():
-    cases = list(vectors())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kind", choices=("history", "verdict"), nargs="?")
+    kind = parser.parse_args().kind
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT,
     )
     debug = Path(json.loads(metadata)["target_directory"]) / "debug"
-    compare("payload", debug / "alchemy-contracts", cases)
-    compare("envelope", debug / "examples/history_envelope", list(envelope_vectors(cases)))
+    adapter = debug / "examples/artifact_compat"
+    if kind in (None, "history"):
+        cases = list(history_payloads())
+        compare("history payload", "history-payload", [debug / "alchemy-contracts"], cases)
+        compare("history envelope", "history", [adapter, "history"], list(history_envelopes(cases)))
+    if kind in (None, "verdict"):
+        compare("verdict envelope", "verdict", [adapter, "verdict"], list(verdict_envelopes()))
 
 
 if __name__ == "__main__":

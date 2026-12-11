@@ -1,14 +1,20 @@
+use alchemy_contracts::{check_history_envelope, check_verdict_envelope};
 use std::io::{self, Read};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let kind = std::env::args().nth(1);
     let mut bytes = Vec::new();
     let result = io::stdin()
         .lock()
         .take(1_048_577)
         .read_to_end(&mut bytes)
         .map_err(|_| "read_failed")
-        .and_then(|_| alchemy_contracts::check_history_envelope(&bytes));
+        .and_then(|_| match kind.as_deref() {
+            Some("history") => check_history_envelope(&bytes).map(drop),
+            Some("verdict") => check_verdict_envelope(&bytes).map(drop),
+            _ => Err("unsupported_artifact_kind"),
+        });
     match result {
         Ok(_) => {
             println!("accept");
