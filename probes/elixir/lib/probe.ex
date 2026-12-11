@@ -1,5 +1,5 @@
 defmodule Alchemy.StdioProbe.Tool do
-  @moduledoc "Echo a synthetic ID with the probe revision."
+  @moduledoc "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline."
   use Anubis.Server.Component, type: :tool
 
   alias Anubis.MCP.Error
@@ -8,6 +8,7 @@ defmodule Alchemy.StdioProbe.Tool do
   defoverridable input_schema: 0
 
   @revision "probe_v1"
+  @request_deadline_ms 250
   @id_pattern ~r/\A[A-Za-z0-9_-]{1,64}\z/
   @id_schema %{
     "type" => "string",
@@ -47,6 +48,15 @@ defmodule Alchemy.StdioProbe.Tool do
   def mcp_output_schema(_), do: {:error, []}
 
   @impl true
+  def execute(%{"id" => "test_deadline"} = args, frame) when map_size(args) == 1 do
+    receive do
+    after
+      @request_deadline_ms ->
+        response = Response.structured(Response.tool(), %{"code" => "deadline"})
+        {:reply, %{response | isError: true}, frame}
+    end
+  end
+
   def execute(%{"id" => id} = args, frame) when is_binary(id) and map_size(args) == 1 do
     if Regex.match?(@id_pattern, id) do
       response = Response.structured(Response.tool(), %{"id" => id, "revision" => @revision})

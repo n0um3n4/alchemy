@@ -9,10 +9,12 @@ use rmcp::{
     transport::{async_rw::AsyncRwTransport, stdio_pipes},
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, process::ExitCode};
+use std::{borrow::Cow, process::ExitCode, time::Duration};
 
 const NAME: &str = "alchemy_probe";
 const REVISION: &str = "probe_v1";
+const SLOW_FIXTURE: &str = "test_deadline";
+const REQUEST_DEADLINE: Duration = Duration::from_millis(250);
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
@@ -64,15 +66,19 @@ impl ServerHandler for Probe {
                 json!({"id":id_schema(),"revision":{"const":REVISION}}),
             ),
         ]);
-        let tool = Tool::new(NAME, "Echo a synthetic ID with the probe revision.", input)
-            .with_raw_output_schema(output.into());
+        let tool = Tool::new(
+            NAME,
+            "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline.",
+            input,
+        )
+        .with_raw_output_schema(output.into());
         Ok(ListToolsResult::with_all_items(vec![tool]))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if request.name != NAME {
             return Err(ErrorData::invalid_params("Unknown tool", None));
@@ -85,6 +91,18 @@ impl ServerHandler for Probe {
             .and_then(Value::as_str)
             .filter(|id| valid_id(id));
         match id {
+            Some(SLOW_FIXTURE) => {
+                tokio::select! {
+                    biased;
+                    // rmcp drops the response after it removes the cancelled request.
+                    _ = context.ct.cancelled() => {
+                        Ok(CallToolResult::structured_error(json!({"code":"cancelled"})).into())
+                    }
+                    _ = tokio::time::sleep(REQUEST_DEADLINE) => {
+                        Ok(CallToolResult::structured_error(json!({"code":"deadline"})).into())
+                    }
+                }
+            }
             Some(id) => Ok(CallToolResult::structured(json!({"id":id,"revision":REVISION})).into()),
             None => Err(ErrorData::invalid_params("Expected one synthetic ID", None)),
         }
