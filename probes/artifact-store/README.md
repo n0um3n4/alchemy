@@ -4,8 +4,10 @@ This prototype stores the v1 synthetic reservation-history envelope. The library
 
 The experiment uses a SQLite transaction to keep the payload, ownership, digest and quota decision atomic. The quota counts retained payload bytes. An explicit sweep releases expired payload quota in batches of at most 64 while retaining the ID as a tombstone. The format and storage choice are provisional for [ALC-002](../../docs/rfc/002-evidence.md), which proposes a metadata registry with separate files.
 
-An owner can grant a principal in the same workspace read access to one artifact until a specified expiry. Read leases last at most 30 seconds and recheck the grant generation, expiry, and artifact digest whenever they return bytes. Revocation or renewal invalidates earlier leases across database connections. Consumers must use a fresh authorization check before publication, since bytes already returned to a caller remain with that caller.
+An owner can grant a principal in the same workspace read access to one artifact until a specified expiry. Read leases last at most 30 seconds and recheck the grant generation, expiry, and artifact digest whenever they return bytes. Revocation or renewal invalidates earlier leases across database connections.
+
+The Paradox principal can publish a v1 reservation verdict from a history lease. Publication rechecks access, derives the verdict from the stored bytes, and writes its lineage in one transaction. The verdict shares the workspace quota and ID namespace. A read checks the original grant generation and the source history again, so revocation or expiry makes the stored verdict unavailable. The history keeps its original retention deadline.
 
 Run `cargo test --locked -p alchemy-artifact-store-probe` for isolated database checks covering reopen, wrong scope, wrong producer, duplicate ID, expiry, digest mismatch, quota and interrupted publication. [SQLite transaction APIs in rusqlite](https://docs.rs/rusqlite/0.44.0/rusqlite/struct.Connection.html#method.transaction_with_behavior)
 
-M1.2 remains open for storage design review, the remaining artifact kinds and lineage, publication-time authorization, and limits for grant metadata, tombstones and on-disk usage. The probe uses an operator-provisioned private directory and handles synthetic data only.
+M1.2 remains open for storage design review, the remaining artifact kinds and their lineage, and limits for grant metadata, tombstones and on-disk usage. The probe uses an operator-provisioned private directory and handles synthetic data only.
