@@ -70,7 +70,8 @@ test-probe: ## Exercise the test-only MCP probes after fetching probes/elixir de
 	$(PYTHON) probes/check_stdio.py
 	cargo test --locked -p alchemy-stdio-probe --test sdk_client -- --include-ignored
 
-test-history-compat: build ## Compare Rust and Elixir reservation history acceptance
+test-history-compat: build ## Compare Rust and Elixir history payload and envelope acceptance
+	cargo build --locked -p alchemy-contracts --example history_envelope
 	$(PYTHON) scripts/check_history_compat.py
 
 test: test-plan test-rust test-elixir ## Run all starter tests

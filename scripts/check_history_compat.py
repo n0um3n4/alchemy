@@ -70,17 +70,60 @@ def vectors():
     yield "duplicate-key", False, json.dumps(fixture).encode().replace(
         b'"op_id": "op_1"', br'"op_id": "op_1", "\u006fp_id": "op_1"'
     )
-    yield "malformed-json", False, b"{broken_json"
-
-
-def main():
-    cases = list(vectors())
-    metadata = subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT,
+    yield "positional-history", False, json.dumps(
+        [fixture[key] for key in ("model", "complete", "operations")]
+    ).encode()
+    operation_fields = (
+        "op_id", "client_id", "key", "action", "start_tick", "end_tick", "outcome", "result",
     )
-    binary = Path(json.loads(metadata)["target_directory"]) / "debug/alchemy-contracts"
+    yield "positional-operation", False, json.dumps({
+        **fixture,
+        "operations": [[op[key] for key in operation_fields] for op in fixture["operations"]],
+    }).encode()
+    yield "malformed-json", False, b"{broken_json"
+    encoded = json.dumps(fixture).encode()
+    yield "signed-zero-tick", True, encoded.replace(b'"start_tick": 1', b'"start_tick": -0')
+    yield "signed-zero-effect", True, encoded.replace(b'"result": 1', b'"result": -0', 1)
+
+
+def envelope_vectors(payload_cases):
+    fixture = fixtures()["art_history"]
+    for index, (name, accepted, payload) in enumerate(payload_cases):
+        header = {key: value for key, value in fixture.items() if key != "payload"}
+        header.update(artifact_id=f"art_case_{index}", run_id=f"run_case_{index}")
+        yield f"wrapped-{name}", accepted, (
+            json.dumps(header).encode()[:-1] + b', "payload": ' + payload + b"}"
+        )
+    for name, field, value in [
+        ("wrong-kind", "kind", "failure_trace"),
+        ("wrong-producer", "producer", "blackbox"),
+        ("future-version", "schema_version", 2),
+        ("decimal-version", "schema_version", 1.0),
+        ("bool-version", "schema_version", True),
+        ("artifact-path", "artifact_id", "../history"),
+        ("empty-run", "run_id", ""),
+        ("long-run", "run_id", "a" * 65),
+        ("unexpected-lineage", "input_ids", ["art_parent"]),
+        ("null-payload", "payload", None),
+    ]:
+        yield name, False, json.dumps({**fixture, field: value}).encode()
+    yield "missing-producer", False, json.dumps(
+        {key: value for key, value in fixture.items() if key != "producer"}
+    ).encode()
+    yield "duplicate-version", False, json.dumps(fixture).encode().replace(
+        b'"schema_version": 1', br'"schema_version": 1, "\u0073chema_version": 1',
+    )
+    envelope_fields = ("schema_version", "kind", "artifact_id", "run_id", "producer", "payload")
+    yield "positional-envelope", False, json.dumps([fixture[key] for key in envelope_fields]).encode()
+    max_bytes = 1_048_576
+    encoded = json.dumps(fixture).encode()
+    yield "envelope-size-limit", True, encoded.ljust(max_bytes)
+    yield "envelope-over-size-limit", False, encoded.ljust(max_bytes + 1)
+
+
+def compare(mode, binary, cases):
     elixir = subprocess.run(
-        ["mix", "run", "--no-compile", "history_compat.exs"], cwd=ROOT / "elixir",
+        ["mix", "run", "--no-compile", "history_compat.exs", mode], cwd=ROOT / "elixir",
         input=b"\n".join(data for _, _, data in cases) + b"\n",
         capture_output=True, check=True, timeout=30,
     )
@@ -103,8 +146,18 @@ def main():
     if failures:
         raise SystemExit("History compatibility failures:\n" + "\n".join(failures))
     valid = sum(accepted for _, accepted, _ in cases)
-    print(f"M1.3 history payloads: Rust and Elixir matched {valid} accepted and "
+    print(f"M1.3 history {mode}: Rust and Elixir matched {valid} accepted and "
           f"{len(cases) - valid} rejected vectors.")
+
+
+def main():
+    cases = list(vectors())
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT,
+    )
+    debug = Path(json.loads(metadata)["target_directory"]) / "debug"
+    compare("payload", debug / "alchemy-contracts", cases)
+    compare("envelope", debug / "examples/history_envelope", list(envelope_vectors(cases)))
 
 
 if __name__ == "__main__":

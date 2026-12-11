@@ -2,12 +2,9 @@
 //! The host supplies the scope, private database location, quota, and clock.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::Deserialize;
-use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const MAX_BYTES: usize = 1024 * 1024;
 const RETENTION_SECONDS: i64 = 24 * 60 * 60;
 const VERDICT_RETENTION_SECONDS: i64 = 7 * RETENTION_SECONDS;
 const LEASE_SECONDS: i64 = 30;
@@ -49,18 +46,6 @@ impl Scope {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct History<'a> {
-    schema_version: u32,
-    kind: String,
-    artifact_id: String,
-    run_id: String,
-    producer: String,
-    #[serde(borrow)]
-    payload: &'a RawValue,
-}
-
 pub struct Store {
     conn: Connection,
     quota_bytes: i64,
@@ -94,9 +79,7 @@ impl ReadLease<'_> {
         }
         let tx = Transaction::new_unchecked(&self.store.conn, TransactionBehavior::Immediate)?;
         let source = self.read(now)?;
-        let history: History<'_> =
-            serde_json::from_slice(&source).map_err(|_| StoreError::Unavailable)?;
-        let verdict = alchemy_contracts::check(history.payload.get().as_bytes())
+        let (_, verdict) = alchemy_contracts::check_history_envelope(&source)
             .map_err(|_| StoreError::Unavailable)?;
         let bytes = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
@@ -171,7 +154,11 @@ impl Store {
     /// Commit the original bytes and their digest together. Incoming IDs name
     /// synthetic fixtures and never participate in filesystem resolution.
     pub fn publish_history(&mut self, scope: &Scope, bytes: &[u8], now: i64) -> Result<String> {
-        let history = validate_history(scope, bytes)?;
+        if scope.owner != "ackcident" {
+            return Err(StoreError::InvalidArtifact);
+        }
+        let (artifact_id, _) = alchemy_contracts::check_history_envelope(bytes)
+            .map_err(|_| StoreError::InvalidArtifact)?;
         let expires_at = now
             .checked_add(RETENTION_SECONDS)
             .ok_or(StoreError::Storage)?;
@@ -180,19 +167,13 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        Self::validate_capacity(
-            &tx,
-            self.quota_bytes,
-            scope,
-            &history.artifact_id,
-            bytes.len(),
-        )?;
+        Self::validate_capacity(&tx, self.quota_bytes, scope, &artifact_id, bytes.len())?;
         tx.execute(
             "INSERT INTO histories (workspace, artifact_id, owner, expires_at, digest, bytes)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 scope.workspace,
-                history.artifact_id,
+                artifact_id,
                 scope.owner,
                 expires_at,
                 digest.as_slice(),
@@ -200,7 +181,7 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        Ok(history.artifact_id)
+        Ok(artifact_id)
     }
 
     fn validate_capacity(
@@ -397,24 +378,6 @@ impl Store {
         tx.commit()?;
         Ok(released + verdicts)
     }
-}
-
-fn validate_history<'a>(scope: &Scope, bytes: &'a [u8]) -> Result<History<'a>> {
-    if bytes.len() > MAX_BYTES || scope.owner != "ackcident" {
-        return Err(StoreError::InvalidArtifact);
-    }
-    let history: History<'_> =
-        serde_json::from_slice(bytes).map_err(|_| StoreError::InvalidArtifact)?;
-    if history.schema_version != 1
-        || history.kind != "history"
-        || history.producer != scope.owner
-        || !valid_id(&history.artifact_id)
-        || !valid_id(&history.run_id)
-        || alchemy_contracts::check(history.payload.get().as_bytes()).is_err()
-    {
-        return Err(StoreError::InvalidArtifact);
-    }
-    Ok(history)
 }
 
 fn valid_id(value: &str) -> bool {
