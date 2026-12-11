@@ -35,6 +35,7 @@ backlog: ## Refresh planning/backlog.csv from Markdown checkboxes
 
 schema: ## Check the v1 fixture profile and artifact provenance
 	$(PYTHON) scripts/demo.py --validate
+	$(PYTHON) scripts/check_fixture_data.py --scan
 
 test-plan: ## Run release gate and fixture regression tests
 	$(PYTHON) -m unittest discover -s tests -v
@@ -65,6 +66,7 @@ test: test-plan test-rust test-elixir ## Run all starter tests
 
 demo: build ## Compare Rust and Elixir outputs with the synthetic before and after cases
 	$(PYTHON) scripts/demo.py
+	$(PYTHON) scripts/check_fixture_data.py --redaction
 
 check: ## Run all starter checks in a stable order
 	$(MAKE) plan schema
