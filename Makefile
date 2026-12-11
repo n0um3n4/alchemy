@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir test-probe test-history-compat demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir test-probe build-artifact-compat test-artifact-compat test-history-compat test-verdict-compat demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -68,9 +68,17 @@ test-probe: ## Exercise the test-only MCP probes after fetching probes/elixir de
 	$(PYTHON) probes/check_stdio.py
 	cargo test --locked -p alchemy-stdio-probe --test sdk_client -- --include-ignored
 
-test-history-compat: build ## Compare Rust and Elixir history payload and envelope acceptance
-	cargo build --locked -p alchemy-contracts --example history_envelope
-	$(PYTHON) scripts/check_history_compat.py
+build-artifact-compat: build
+	cargo build --locked -p alchemy-contracts --example artifact_compat
+
+test-artifact-compat: build-artifact-compat ## Compare Rust and Elixir acceptance for the artifact corpus
+	$(PYTHON) scripts/check_artifact_compat.py
+
+test-history-compat: build-artifact-compat ## Compare Rust and Elixir history payload and envelope acceptance
+	$(PYTHON) scripts/check_artifact_compat.py history
+
+test-verdict-compat: build-artifact-compat ## Compare Rust and Elixir reservation verdict acceptance
+	$(PYTHON) scripts/check_artifact_compat.py verdict
 
 test: test-plan test-rust test-elixir ## Run all starter tests
 
@@ -83,7 +91,7 @@ check: ## Run all starter checks in a stable order
 	$(MAKE) fmt-check
 	$(MAKE) lint
 	$(MAKE) test
-	$(MAKE) demo test-history-compat
+	$(MAKE) demo test-artifact-compat
 
 ci: check ## Add optimized Rust tests and verify the CSV is current
 	cargo test --workspace --locked --release
