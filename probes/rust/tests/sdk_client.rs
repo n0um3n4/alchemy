@@ -71,10 +71,16 @@ async fn rust_probe() -> Result<(), Box<dyn Error>> {
 async fn elixir_probe() -> Result<(), Box<dyn Error>> {
     let cwd = Path::new(env!("CARGO_MANIFEST_DIR")).join("../elixir");
     exercise(|| {
-        let mut command = Command::new("mix");
-        command
-            .current_dir(&cwd)
-            .args(["run", "--no-compile", "stdio.exs"]);
+        let mut command = Command::new("elixir");
+        command.current_dir(&cwd).args([
+            "--erl",
+            "-noinput",
+            "-S",
+            "mix",
+            "run",
+            "--no-compile",
+            "stdio.exs",
+        ]);
         command
     })
     .await
