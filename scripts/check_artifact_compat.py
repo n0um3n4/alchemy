@@ -214,6 +214,99 @@ def verdict_envelopes():
     yield "envelope-over-size-limit", False, encoded.ljust(1_048_577)
 
 
+def failure_trace_envelopes():
+    entries = fixtures()
+    fixture = entries["art_source"]
+    yield "naive-fixture", True, json.dumps(fixture).encode()
+    yield "fixed-fixture", True, json.dumps(entries["art_source_fixed"]).encode()
+
+    max_integer = 2**53 - 1
+    sequences = (
+        (1, 2, 3, 4), (2, 3, 4, 5), (1, 3, 4, 5), (1, 2, 4, 8),
+        (11, 21, 31, 41), (1, 2, 3, max_integer),
+    )
+    for index, ticks in enumerate(sequences):
+        for event in ("committed", "deduplicated", "redelivered", "worker_crashed"):
+            trace = deepcopy(fixture)
+            trace["artifact_id"] = f"trace_{index}_{event}"
+            rows = trace["payload"]["events"]
+            for row, seq in zip(rows, ticks, strict=True):
+                row["seq"] = seq
+            rows[-1].update(event=event, attempt=max_integer if ticks[-1] == max_integer else 2)
+            yield f"{event}-{index}", True, json.dumps(trace).encode()
+
+    rows = fixture["payload"]["events"]
+    yield "single-event", True, json.dumps({**fixture, "payload": {"events": rows[:1]}}).encode()
+    repeated = [*rows[:-1], {**rows[-1], "attempt": 1}]
+    yield "same-attempt", True, json.dumps({**fixture, "payload": {"events": repeated}}).encode()
+    max_rows = [{**rows[1], "seq": number} for number in range(1, 4097)]
+    yield "event-count-limit", True, json.dumps({**fixture, "payload": {"events": max_rows}}).encode()
+    excessive = [*max_rows, {**rows[1], "seq": 4097}]
+    yield "too-many-events", False, json.dumps({**fixture, "payload": {"events": excessive}}).encode()
+
+    for name, field, value in (
+        ("wrong-kind", "kind", "history"),
+        ("wrong-producer", "producer", "blackbox"),
+        ("future-version", "schema_version", 2),
+        ("decimal-version", "schema_version", 1.0),
+        ("bool-version", "schema_version", True),
+        ("empty-source-id", "artifact_id", ""),
+        ("path-run-id", "run_id", "../run"),
+        ("long-run-id", "run_id", "r" * 65),
+        ("unexpected-lineage", "input_ids", ["art_history"]),
+        ("extra-envelope-field", "extra", False),
+        ("null-payload", "payload", None),
+        ("missing-events", "payload", {}),
+        ("empty-events", "payload", {"events": []}),
+        ("map-events", "payload", {"events": {}}),
+        ("extra-payload-field", "payload", {"events": rows, "extra": None}),
+        ("positional-payload", "payload", [rows]),
+    ):
+        yield name, False, json.dumps({**fixture, field: value}).encode()
+
+    for name, index, field, value in (
+        ("repeated-sequence", 1, "seq", 1),
+        ("zero-sequence", 0, "seq", 0),
+        ("negative-sequence", 0, "seq", -1),
+        ("decimal-sequence", 0, "seq", 1.0),
+        ("boolean-sequence", 0, "seq", True),
+        ("unsafe-sequence", -1, "seq", max_integer + 1),
+        ("zero-attempt", 0, "attempt", 0),
+        ("negative-attempt", 0, "attempt", -1),
+        ("decimal-attempt", 0, "attempt", 1.0),
+        ("boolean-attempt", 0, "attempt", True),
+        ("unsafe-attempt", -1, "attempt", max_integer + 1),
+        ("unknown-event", 0, "event", "started"),
+        ("object-event", 0, "event", {"committed": None}),
+        ("path-operation-id", 0, "operation_id", "../order"),
+        ("unicode-operation-id", 0, "operation_id", "order_é"),
+        ("extra-row-field", 0, "extra", False),
+    ):
+        trace = deepcopy(fixture)
+        trace["payload"]["events"][index][field] = value
+        yield name, False, json.dumps(trace).encode()
+
+    reordered = [rows[0], rows[2], rows[1], rows[3]]
+    yield "reordered-events", False, json.dumps({**fixture, "payload": {"events": reordered}}).encode()
+    yield "missing-run-id", False, json.dumps({key: value for key, value in fixture.items()
+                                              if key != "run_id"}).encode()
+    event_fields = ("seq", "event", "operation_id", "attempt")
+    positional = [[row[field] for field in event_fields] for row in rows]
+    yield "positional-events", False, json.dumps({**fixture, "payload": {"events": positional}}).encode()
+    envelope_fields = ("schema_version", "kind", "artifact_id", "run_id", "producer", "payload")
+    yield "positional-envelope", False, json.dumps([fixture[key] for key in envelope_fields]).encode()
+    encoded = json.dumps(fixture).encode()
+    yield "duplicate-sequence-field", False, encoded.replace(
+        b'"seq": 1,', br'"seq": 1, "\u0073eq": 1,', 1,
+    )
+    yield "duplicate-version-field", False, encoded.replace(
+        b'"schema_version": 1,', br'"schema_version": 1, "\u0073chema_version": 1,', 1,
+    )
+    yield "trailing-json", False, encoded + b" true"
+    yield "envelope-size-limit", True, encoded.ljust(1_048_576)
+    yield "envelope-over-size-limit", False, encoded.ljust(1_048_577)
+
+
 def compare(label, mode, rust_command, cases):
     valid = sum(accepted for _, accepted, _ in cases)
     rejected = len(cases) - valid
@@ -249,7 +342,7 @@ def compare(label, mode, rust_command, cases):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("history", "verdict"), nargs="?")
+    parser.add_argument("kind", choices=("history", "verdict", "failure_trace"), nargs="?")
     kind = parser.parse_args().kind
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT,
@@ -262,6 +355,9 @@ def main():
         compare("history envelope", "history", [adapter, "history"], list(history_envelopes(cases)))
     if kind in (None, "verdict"):
         compare("verdict envelope", "verdict", [adapter, "verdict"], list(verdict_envelopes()))
+    if kind in (None, "failure_trace"):
+        compare("failure trace envelope", "failure_trace", [adapter, "failure_trace"],
+                list(failure_trace_envelopes()))
 
 
 if __name__ == "__main__":
