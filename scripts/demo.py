@@ -109,18 +109,23 @@ def validate(entries):
         require(a["input_ids"] == [t["artifact_id"], r["artifact_id"]], "wrong agent inputs")
         require(a["payload"]["output_id"] == r["artifact_id"], "wrong agent output")
         events = {}
+        gaps = []
         last_seq = 0
         for event in t["payload"]["events"]:
             seq = event["seq"]
             require(seq > last_seq, "trace sequences must increase")
+            if seq > last_seq + 1:
+                gaps.append({"from": last_seq + 1, "to": seq - 1})
             events[seq] = event
             last_seq = seq
+        require(r["payload"]["gaps"] == gaps, "report gaps do not match trace")
         for finding in r["payload"]["findings"]:
             references = finding["evidence"]
             require(all(ref["source_id"] == t["artifact_id"] and ref["seq"] in events
                         for ref in references), "bad evidence")
             first, second = (events[ref["seq"]] for ref in references)
-            require(first["event"] == second["event"] == "committed"
+            require(first["seq"] < second["seq"]
+                    and first["event"] == second["event"] == "committed"
                     and first["operation_id"] == second["operation_id"]
                     and first["attempt"] != second["attempt"], "bad duplicate commit evidence")
         effects = sum(op["result"] for op in h["payload"]["operations"])

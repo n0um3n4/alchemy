@@ -75,6 +75,32 @@ class ContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bad duplicate commit evidence"):
             demo.validate(entries)
 
+    def test_duplicate_commit_rejects_reversed_evidence(self):
+        entries = demo.fixtures()
+        entries["art_report"]["payload"]["findings"][0]["evidence"].reverse()
+        with self.assertRaisesRegex(ValueError, "bad duplicate commit evidence"):
+            demo.validate(entries)
+
+    def test_duplicate_commit_requires_two_distinct_references_in_schema(self):
+        entries = demo.fixtures()
+        validator = demo.validate(entries)
+        evidence = entries["art_report"]["payload"]["findings"][0]["evidence"]
+        evidence[1] = deepcopy(evidence[0])
+        self.assertFalse(validator.is_valid(entries["art_report"]))
+
+    def test_report_gaps_must_match_the_trace(self):
+        entries = demo.fixtures()
+        del entries["art_source"]["payload"]["events"][1]
+        report = entries["art_report"]["payload"]
+        report["gaps"] = [{"from": 2, "to": 2}]
+        demo.validate(entries)
+
+        for gaps in ([], [{"from": 2, "to": 3}]):
+            with self.subTest(gaps=gaps):
+                report["gaps"] = gaps
+                with self.assertRaisesRegex(ValueError, "report gaps do not match trace"):
+                    demo.validate(entries)
+
     def test_trace_sequences_must_increase_in_recorded_order(self):
         entries = demo.fixtures()
         events = entries["art_source"]["payload"]["events"]
