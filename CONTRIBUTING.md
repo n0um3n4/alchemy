@@ -2,12 +2,12 @@
 
 ## Work in small, reviewable changes
 
-1. Choose a story from [the roadmap](ROADMAP.md) or a product plan. Check dependencies. Open a branch such as `feat/ack-1.2-commit-barrier` from up-to-date main.
+1. Choose a story from [the roadmap](ROADMAP.md) or a product plan. Check dependencies. Start from current `main` and use one short-lived branch per coherent story that changes the repository, such as `feat/ack-1.2-commit-barrier`. Read-only work needs no branch.
 2. Draft a [proposal](docs/templates/RFC.md) for a public API, new service, execution permission, storage or correctness change. Capture the decision and rejected alternatives with an [ADR](docs/templates/ADR.md). Obtain review from each affected owner.
 3. Start with a failing example or a measurable baseline. Implement the smallest coherent behavior, followed by a negative case, recovery test and documentation. Separate unrelated refactors.
-4. Keep commits focused and buildable. Use subjects such as `test(paradox): cover an unknown retry outcome`. Include the story ID and why the change matters in the body.
+4. Keep each commit focused on one coherent, buildable change and run its relevant checks. Use a [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/) subject in the form `<type>[optional scope][optional !]: <description>`, such as `test(paradox): cover an unknown retry outcome`. Include the story ID and why the change matters in the body. Reviewers check commit scope and subjects as part of PR review.
 5. Run `make fmt` and `make check`. Attach the exact workload and minimized synthetic case. Update the source checkbox only once evidence exists. Regenerate `make backlog` and run `make ci`.
-6. Open a pull request with the affected grants, compatibility impact, test commands and rollback. Require an independent review for effects, persisted data, security, release policy and new dependencies. Merge after CI and approval. Delete the merged short-lived branch. Never rewrite shared history.
+6. Open a pull request with the affected grants, compatibility impact, test commands and rollback. Require passing CI and an independent approval for every PR into `main`. Rebase and merge on GitHub to preserve the individual reviewed commits. Update local `main` and delete the merged short-lived branch. Never rewrite shared history.
 
 ## Quality expectations
 

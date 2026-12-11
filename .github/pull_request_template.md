@@ -13,3 +13,5 @@ Explain new grants, data handling, failure recovery, schema changes and the roll
 ## Review
 
 Identify affected maintainers. Confirm synthetic inputs, license review, documentation and regenerated backlog where applicable.
+
+- [ ] Each commit is one coherent, buildable change with a Conventional Commit subject. The body records the story ID and rationale.

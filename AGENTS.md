@@ -4,7 +4,7 @@
 
 Read [the project overview](README.md), [the roadmap](ROADMAP.md), [the design index](docs/INDEX.md) and the affected server's plan, RFC and ADR. Identify the story, prerequisite, acceptance criterion and current implementation state. Preserve existing user changes and follow the repository's [contribution process](CONTRIBUTING.md).
 
-Keep work on one short branch per coherent story. Prefer small commits that pass relevant checks. Merge changes to main only through the authorized review and CI path. Never publish releases, approve your own work on behalf of a human, force-push or remove unrelated changes.
+Use one short-lived branch per coherent story that changes the repository. Read-only work needs no branch. Make each commit a small, buildable change with a Conventional Commit subject. Rebase-merge into `main` through the pull request only after required checks pass and an independent reviewer approves. Delete the merged branch. Never publish releases, approve your own work on behalf of a human, force-push or remove unrelated changes.
 
 ## Data and authority
 
