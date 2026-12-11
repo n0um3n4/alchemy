@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "kind": "agent_run",
+  "artifact_id": "art_agent_fixed",
+  "run_id": "run_syn_2",
+  "producer": "synapse",
+  "payload": {
+    "state": "succeeded",
+    "output_id": "art_report_fixed"
+  },
+  "input_ids": [
+    "art_source_fixed",
+    "art_report_fixed"
+  ]
+}

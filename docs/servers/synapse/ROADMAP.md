@@ -1,0 +1,40 @@
+# Synapse delivery plan
+
+Synapse runs bounded teams of local AI agents on Elixir/OTP. A developer should be able to submit a task, lose a worker node, reconnect and see which steps finished, which were retried and which need a decision. The [RFC](RFC.md) defines the behavior. The [ADR](ADR.md) explains the recovery model. All thresholds below are release targets.
+
+## SYN-1 Prototype a supervised local run
+
+Start in M2 after the M1 contract and synthetic fixture policy pass. Work against one worker node, a temporary PostgreSQL instance and deterministic model doubles.
+
+- [ ] **SYN-1.1** As a developer, I can submit a named workflow and poll it over stdio.
+  - Capture a conformance transcript covering discovery, a valid run, an unknown profile, a second submission with the same key and a key reused with different inputs. Assert one durable run for identical requests.
+- [ ] **SYN-1.2** As a platform operator, I can bound agent memory and concurrency before a model starts.
+  - Exercise the model selector with zero available RAM, a near fit, an exact fit and 100 simultaneous contenders for one slot. Record the reservation ledger and assert that only one launch wins.
+- [ ] **SYN-1.3** As a workflow author, I can delegate work and collect a typed result.
+  - Run a planner with two independent children and one join. Make the children finish in reverse order. Assert stable output order, one join and rejection of cycles, excessive depth and an unauthorized tool.
+- [ ] **SYN-1.4** As a user, I can cancel a run that still has children.
+  - Race cancellation against completion in 500 generated schedules. Require one terminal outcome, no new dispatch after cancellation commits and eventual release of all reservations.
+
+## SYN-2 Beta with multiple workers
+
+M3 adds two more nodes and realistic failure conditions. Publish a repeatable setup script, an event timeline and failing seeds alongside the beta.
+
+- [ ] **SYN-2.1** As a platform operator, I can recover work after a worker disappears.
+  - Stop nodes before dispatch, after dispatch and after durable completion. Force a late completion from the former owner. Assert that the current lease wins and completed steps stay complete.
+- [ ] **SYN-2.2** As a workflow author, I can distinguish safe retries from ambiguous effects.
+  - Inject timeouts before and after a synthetic destination records a request. Verify one logical effect with destination deduplication and a visible review state for an unprotected destination.
+- [ ] **SYN-2.3** As a developer, I can identify why a job is waiting without reading its prompt.
+  - Check trace events for queue delay, memory pressure, model choice, attempt number and deadline. Scan logs, metrics, errors and exported artifacts for synthetic secret markers. Require zero matches.
+- [ ] **SYN-2.4** As a maintainer, I can validate a real local inference adapter.
+  - Run a pinned, redistributable local model on an isolated runner. Publish its digest, context size, peak resident memory, time to first token and cancellation latency. Include a forced process exit with memory reclamation.
+
+## SYN-3 Release candidate under sustained load
+
+At M4, enable the registered Blackbox adapter only for the suite integration fixture. Complete the following in M5. Suite GA is a separate M6 decision under the [shared roadmap](../../../ROADMAP.md).
+
+- [ ] **SYN-3.1** As a user, I can delegate a synthetic failure investigation to Blackbox.
+  - Replay the M4 fixture over stdio with the adapter disabled, enabled and revoked. Check the artifact chain, denied calls, version mismatch handling and absence of raw trace content from model inputs.
+- [ ] **SYN-3.2** As a platform operator, I can verify the scheduler's performance envelope.
+  - Produce three independent runs of the RFC workload, including a node loss in each. Publish per-run latency histograms, queue age, retries and memory. All three must pass every threshold.
+- [ ] **SYN-3.3** As a responder, I can recover from a database outage and roll back a deployment.
+  - Follow the RFC runbook from a clean environment. Record the outage timeline, lease reconciliation, compatibility checks and elapsed rollback time. Reconcile every accepted request key against the durable ledger.

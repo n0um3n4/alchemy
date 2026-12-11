@@ -1,0 +1,61 @@
+# Alchemy
+
+**Five MCP servers for testing, explaining and coordinating software systems.**  
+[Roadmap](ROADMAP.md) · [Design index](docs/INDEX.md) · [Story backlog](planning/backlog.csv) · [First sprint](docs/engineering/first-sprint.md) · [License](LICENSE)
+
+**Current state** Planning repository with runnable Rust and Elixir reference code. The five MCP servers, their runtime adapters, live labs and production benchmarks are work described by the roadmap. No MCP server is ready to install from this starter.
+
+## Start with one order
+
+A worker reserves stock, commits, and dies before acknowledging the message. A delivery retry creates a second reservation. Can the team prove it, explain it and demonstrate a fix?
+
+| Project | Role in the example | Implementation plan |
+|---|---|---|
+| **Entropy** | Finds which worker depends on the changed store | [Rust](docs/servers/entropy/ROADMAP.md) |
+| **ACKcident** | Stops the test worker at a controlled checkpoint | [Rust and an Elixir demo](docs/servers/ackcident/ROADMAP.md) |
+| **Paradox** | Checks for two durable effects on one order | [Rust](docs/servers/paradox/ROADMAP.md) |
+| **Blackbox** | Locates the two recorded commits in a trace | [Elixir/OTP](docs/servers/blackbox/ROADMAP.md) |
+| **Synapse** | Delegates the investigation under an explicit tool grant | [Elixir/OTP](docs/servers/synapse/ROADMAP.md) |
+
+## Read the plan without installing compilers
+
+GNU Make and Python 3.11+ are sufficient for these targets.
+
+```sh
+make help
+make plan
+make status
+make next
+make backlog
+make handbook
+```
+
+Start with M0.1. The dependency graph in [the milestone manifest](planning/milestones.json) controls the next-work list and guards against accidentally removing stories. The handbook target builds a single Markdown reading copy under `dist/`. Use the product story IDs in pull requests. Edit the source Markdown checkboxes, then regenerate the CSV. The [design index](docs/INDEX.md) links eight RFCs and eight ADRs. Review proposed choices before implementing them.
+
+## Run the offline example
+
+Use a Linux x86-64 machine, GNU Make, Python 3.11+ with venv, Rust 1.92.0 with Clippy and rustfmt, Elixir 1.18.4 and Erlang/OTP 27.3.4.21. The pinned versions match this starter. Review and refresh them before production qualification. Dependency setup needs network access. The sample needs no API credentials, inference model, Docker daemon or client data.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+make deps
+make doctor
+make demo
+make check
+```
+
+The program reads [synthetic fixtures](examples/duplication/README.md). Rust evaluates each history and Elixir verifies trace references. The schema check also covers static Entropy and Synapse artifacts. Expected output includes these results.
+
+```text
+Naive        2 durable effect(s)   violated      1 duplicate finding(s)
+Idempotent   1 durable effect(s)   satisfied     0 duplicate finding(s)
+```
+
+Use `make ci` for the starter workflow, including release-mode Rust tests and a backlog freshness check. The [GitHub Actions workflow](.github/workflows/ci.yml) runs on pushes to main, pull requests and manual dispatch. CI must expand as each milestone lands.
+
+**Release preflight** `make release-check` intentionally returns a nonzero status while any story or required evidence is missing. Its checks are local and cannot authorize deployment. Read [the release runbook](docs/operations/production.md) for the separate signature, canary and review requirements.
+
+## License
+
+Alchemy's original code and documentation use [The Unlicense](LICENSE), SPDX `Unlicense`. Dependencies, build tools and externally supplied model weights retain their own terms.

@@ -1,0 +1,81 @@
+"""Verify the synthetic example. Run each language against its own evidence."""
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "examples" / "duplication"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def fixtures():
+    entries = {}
+    for path in sorted(FIXTURES.glob("*.json")):
+        obj = json.loads(path.read_text(encoding="utf8"))
+        require(path.stem == obj["artifact_id"], f"wrong artifact name in {path.name}")
+        entries[path.stem] = obj
+    return entries
+
+
+def validate(entries):
+    from jsonschema import Draft202012Validator
+    schema = json.loads((ROOT / "contracts/v1/duplication.schema.json").read_text())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    for key, entry in entries.items():
+        require(validator.is_valid(entry), f"schema violation in {key}")
+        require(all(i in entries for i in entry.get("input_ids", [])), f"missing parent of {key}")
+    require(entries["art_impact"]["input_ids"] == ["diff-1"], "incorrect diff")
+    require("worker_crash_after_commit" in entries["art_impact"]["payload"]["suggested_scenarios"], "missing scenario")
+    for suffix in ("", "_fixed"):
+        h, t, v, r, a = (entries["art_" + k + suffix] for k in ("history", "source", "verdict", "report", "agent"))
+        require(h["run_id"] == t["run_id"], "cross-run trace")
+        require(v["input_ids"] == [h["artifact_id"]], "wrong verdict input")
+        require(r["input_ids"] == [t["artifact_id"]], "wrong report input")
+        require(a["input_ids"] == [t["artifact_id"], r["artifact_id"]], "wrong agent inputs")
+        require(a["payload"]["output_id"] == r["artifact_id"], "wrong agent output")
+        seqs = {e["seq"] for e in t["payload"]["events"]}
+        for finding in r["payload"]["findings"]:
+            require(all(e["source_id"] == t["artifact_id"] and e["seq"] in seqs
+                        for e in finding["evidence"]), "bad evidence")
+        effects = sum(op["result"] for op in h["payload"]["operations"])
+        require(effects == (1 if suffix else 2), "unexpected effect count")
+    return validator
+
+
+def invoke(cmd, cwd, data):
+    raw = subprocess.run(cmd, cwd=cwd, input=json.dumps(data).encode(), stdout=subprocess.PIPE,
+                         check=True, timeout=30, env={**os.environ, "MIX_ENV": "test"}).stdout
+    return json.loads(raw)
+
+
+def demo():
+    entries = fixtures()
+    print("Offline fixture replay   /   no live services or MCP transport", flush=True)
+    for suffix, label in [("", "Naive"), ("_fixed", "Idempotent")]:
+        history, trace, expected, report = (entries["art_" + k + suffix]
+                                             for k in ("history", "source", "verdict", "report"))
+        result = invoke(["cargo", "run", "--locked", "--quiet", "-p", "alchemy-contracts"],
+                        ROOT, history["payload"])
+        observed = invoke(["mix", "run", "--no-compile", "fixture.exs"], ROOT / "elixir", trace)
+        require(result == expected["payload"], "unexpected Rust verdict")
+        require(observed == report["payload"], "unexpected Elixir report")
+        effects = sum(o["result"] for o in history["payload"]["operations"])
+        print(f'{label:12} {effects} durable effect(s)   {result["verdict"]:11}   '
+              f'{len(observed["findings"])} duplicate finding(s)')
+    print("Both payloads match their expected results for each variant.")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--validate"]:
+        entries = fixtures()
+        validate(entries)
+        print(f"Validated {len(entries)} artifacts, provenance and fixture expectations.")
+    else:
+        demo()

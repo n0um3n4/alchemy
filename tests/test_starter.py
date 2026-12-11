@@ -1,0 +1,132 @@
+"""Synthetic negative controls. All approval records here are ephemeral test doubles."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+from dataclasses import replace
+from hashlib import sha256
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from scripts import demo, plan
+
+
+class ContractTest(unittest.TestCase):
+    def test_goldens_and_provenance(self):
+        self.assertEqual(len(demo.fixtures()), 12)
+        demo.validate(demo.fixtures())
+
+    def test_wrong_producer_and_unexpected_field(self):
+        data = demo.fixtures()
+        validator = demo.validate(data)
+        item = deepcopy(data["art_history"])
+        item["producer"] = "paradox"
+        self.assertFalse(validator.is_valid(item))
+        item = deepcopy(data["art_source"])
+        item["payload"]["events"][0]["body"] = "synthetic_sentinel"
+        self.assertFalse(validator.is_valid(item))
+
+    def test_cross_run_or_dangling_reference(self):
+        for field, value in [("run_id", "other"), ("artifact_id", "missing")]:
+            data = demo.fixtures()
+            data["art_source"][field] = value
+            with self.assertRaises(ValueError):
+                demo.validate(data)
+
+    def test_unsafe_path_is_invalid(self):
+        data = demo.fixtures()
+        validator = demo.validate(data)
+        for path in ("/etc/hosts", "../file", "app/../../file"):
+            item = deepcopy(data["diff-1"])
+            item["payload"]["files"] = [path]
+            self.assertFalse(validator.is_valid(item))
+
+    def test_unknown_outcome_requires_null(self):
+        data = demo.fixtures()
+        validator = demo.validate(data)
+        op = data["art_history"]["payload"]["operations"][1]
+        op["outcome"] = "unknown"
+        self.assertFalse(validator.is_valid(data["art_history"]))
+        op["result"] = None
+        self.assertTrue(validator.is_valid(data["art_history"]))
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.stories = [replace(s, status="done") for s in plan.collect()]
+        packages = {x: sha256(x.encode()).hexdigest() for x in plan.PRODUCTS.values()}
+        for component in [*packages, "suite"]:
+            entry = {"component": component, "status": "approved", "owner": "test-owner",
+                     "reviewer": "test-reviewer", "commit": "b"*40,
+                     "build_sha256": packages.get(component, "c"*64),
+                     "approved_utc": "2020-01-01T00:00:00Z", "checks": {}}
+            if component == "suite":
+                entry["packages"] = packages
+            for gate in plan.GLOBAL if component == "suite" else plan.CHECKS:
+                p = self.directory / f"{component}-{gate}.txt"
+                p.write_text("Only a fixture for " + gate)
+                entry["checks"][gate] = {"result":"pass", "report": p.name,
+                                         "sha256":sha256(p.read_bytes()).hexdigest()}
+            (self.directory / f"{component}.json").write_text(json.dumps(entry))
+
+    def verify(self):
+        with redirect_stdout(StringIO()):
+            plan.release(self.stories, self.directory)
+
+    def test_consistent_inventory(self):
+        self.verify()
+
+    def test_open_story_blocks(self):
+        self.stories[0] = replace(self.stories[0], status="open")
+        with self.assertRaisesRegex(ValueError, "stories open"):
+            self.verify()
+
+    def test_missing_manifest_blocks(self):
+        (self.directory / "paradox.json").unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.verify()
+
+    def test_changed_report_blocks(self):
+        (self.directory / "synapse-security.txt").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "hash mismatch"):
+            self.verify()
+
+    def test_mismatched_package_blocks(self):
+        p = self.directory / "suite.json"
+        obj = json.loads(p.read_text())
+        obj["packages"]["entropy"] = "0" * 64
+        p.write_text(json.dumps(obj))
+        with self.assertRaisesRegex(ValueError, "wrong package"):
+            self.verify()
+
+    def test_review_conflict_blocks(self):
+        p = self.directory / "blackbox.json"
+        obj = json.loads(p.read_text())
+        obj["reviewer"] = obj["owner"]
+        p.write_text(json.dumps(obj))
+        with self.assertRaisesRegex(ValueError, "independent approval"):
+            self.verify()
+
+
+class PlanningTest(unittest.TestCase):
+    def test_beta_can_start_before_siblings(self):
+        stories = [replace(s, status="done" if s.milestone in {"M0", "M1", "ACK-1"} else "open")
+                   for s in plan.collect()]
+        ready = {s.milestone for s in plan.actionable(stories)}
+        self.assertIn("ACK-2", ready)
+        self.assertIn("PAR-1", ready)
+        self.assertNotIn("M2", ready)
+        self.assertNotIn("ACK-3", ready)
+
+    def test_deleted_story_or_cycle_blocks(self):
+        items = plan.collect()
+        graph = json.loads((plan.ROOT / "planning/milestones.json").read_text())
+        with self.assertRaises(ValueError):
+            plan.validate_graph(graph, items[1:])
+        graph["M0"]["after"] = ["M6"]
+        with self.assertRaises(ValueError):
+            plan.validate_graph(graph, items)

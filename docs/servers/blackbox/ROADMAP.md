@@ -1,0 +1,42 @@
+# Blackbox delivery plan
+
+Blackbox reconstructs incidents from approved, local evidence. An engineer should be able to inspect the records behind every finding, tell when their order is uncertain and repeat the investigation with a pinned rule set. The [RFC](RFC.md) defines ingestion and release tests. The [ADR](ADR.md) records why the product works offline.
+
+## BBX-1 Prototype an evidence-backed timeline
+
+Start in M2 after M1 establishes artifact validation, scoped access and synthetic fixtures. Use Elixir/OTP for bounded ingestion, indexing and queries. Keep networking disabled in the test environment.
+
+- [ ] **BBX-1.1** As a developer, I can investigate an ordered failure trace by opaque ID.
+  - Compare golden outputs for four events ending in a second commit and for the same trace ending in deduplication. Assert exact evidence references and no duplicate finding in the second case.
+- [ ] **BBX-1.2** As a maintainer, I can import a sanitized local OpenTelemetry sample.
+  - Validate supported OTLP JSON log and span fixtures, including absent event time, unknown attributes, malformed identifiers and duplicate rows. Check the accepted, rejected and deduplicated counts against the source manifest.
+- [ ] **BBX-1.3** As a responder, I can see which events definitely preceded another.
+  - Use two clocks with overlapping uncertainty intervals and reversed wall-clock order. Assert preservation of valid parent relationships, explicit unknown ordering and a gap for inconsistent sequence constraints.
+- [ ] **BBX-1.4** As a reviewer, I can inspect findings without exposing free text.
+  - Insert unique synthetic secret markers into messages, stack frames, resource attributes and deployment notes. Scan tool output, temporary indexes, error paths and logs. Require zero marker matches.
+
+## BBX-2 Beta with deployment and queue evidence
+
+At M3, add versioned investigation rules and independently labeled data. Freeze the evaluation set before tuning thresholds.
+
+- [ ] **BBX-2.1** As a service owner, I can compare service behavior around a deployment.
+  - Run the deployment rule on a known regression, an unrelated service rollout, a traffic shift and a low-volume interval. Require cohort sizes, error counts, effect size and the correct abstention reasons.
+- [ ] **BBX-2.2** As a queue operator, I can distinguish backlog growth from repeated attempts.
+  - Test rising queue depth with stable retries, a retry burst at stable depth and missing samples. Verify the separate metrics, exact supporting record references and a gap where classification is unsafe.
+- [ ] **BBX-2.3** As a reviewer, I can reproduce a report and understand what changed.
+  - Replay the same sealed bundle under different worker counts and input chunk sizes. Compare canonical findings byte for byte. Change one rule version and check that the manifest and relevant finding change.
+- [ ] **BBX-2.4** As a platform operator, I can resume an interrupted import without mixing snapshots.
+  - Interrupt parsing, indexing and publication independently. Verify that readers see only a complete snapshot and that restarting the import leaves no duplicated events or abandoned temporary files.
+
+## BBX-3 Release candidate with measured accuracy
+
+Integrate with ACKcident and the optional Synapse adapter at M4. Complete the following in M5 before the [shared M6 release decision](../../../ROADMAP.md).
+
+- [ ] **BBX-3.1** As a suite integrator, I can trace an agent's finding back to the original events.
+  - Run both M4 traces through direct and delegated investigation. Compare evidence and gap sets, test revoked source access and prove that imported strings cannot trigger tool calls.
+- [ ] **BBX-3.2** As a reviewer, I can evaluate the accuracy of each rule.
+  - Publish the held-out labels, per-rule confusion matrices, abstention counts and contradictions. Require every RFC accuracy and evidence threshold to pass independently.
+- [ ] **BBX-3.3** As a platform operator, I can plan capacity for large offline investigations.
+  - Publish three cold-ingestion trials and the concurrent query benchmark under the RFC resource limits. Include OS memory measurements, disk usage and a rejected oversized input.
+- [ ] **BBX-3.4** As a release engineer, I can replace a bad rule set without losing a case.
+  - Deploy the candidate alongside the prior version, inject an incorrect finding and perform the documented rollback. Attach the evidence diff, recovery time, previous report digest and cleanup audit.

@@ -1,0 +1,85 @@
+SHELL := /bin/sh
+.DEFAULT_GOAL := help
+PYTHON ?= python3
+export MIX_ENV := test
+export PYTHONDONTWRITEBYTECODE := 1
+
+.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir demo check ci release-check clean
+
+help: ## List the available targets
+	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+doctor: ## Verify that all required development tools are installed
+	@$(PYTHON) -c 'import sys; assert sys.version_info >= (3,11); import jsonschema; print(sys.version)'
+	@cargo --version && rustc --version && cargo clippy --version && cargo fmt --version
+	@elixir --version && mix --version
+
+deps: ## Fetch locked Rust dependencies and install Python checks in your active environment
+	cargo fetch --locked
+	$(PYTHON) -m pip install -r requirements-dev.txt
+
+plan: ## Check milestone IDs, acceptance criteria, Markdown links and JSON examples
+	$(PYTHON) scripts/plan.py check
+
+next: ## List open stories whose milestone prerequisites are complete
+	@$(PYTHON) scripts/plan.py next
+
+handbook: plan ## Export one self-contained Markdown roadmap to dist/
+	$(PYTHON) scripts/handbook.py
+
+status: ## Show completion per suite gate
+	@$(PYTHON) scripts/plan.py status
+
+backlog: ## Refresh planning/backlog.csv from Markdown checkboxes
+	$(PYTHON) scripts/plan.py backlog
+
+schema: ## Check the v1 fixture profile and artifact provenance
+	$(PYTHON) scripts/demo.py --validate
+
+test-plan: ## Run release gate and fixture regression tests
+	$(PYTHON) -m unittest discover -s tests -v
+
+fmt: ## Apply rustfmt and mix format
+	cargo fmt --all
+	cd elixir && mix format
+
+fmt-check: ## Check formatting without modifying source
+	cargo fmt --all -- --check
+	cd elixir && mix format --check-formatted
+
+lint: ## Deny Clippy and Elixir compiler warnings
+	cargo clippy --workspace --all-targets --locked -- -D warnings
+	cd elixir && mix compile --warnings-as-errors --force
+
+build: ## Compile both reference implementations
+	cargo build --workspace --locked
+	cd elixir && mix compile --warnings-as-errors
+
+test-rust: ## Run Rust unit and documentation tests
+	cargo test --workspace --locked
+
+test-elixir: ## Run ExUnit with warnings as errors
+	cd elixir && mix test --warnings-as-errors
+
+test: test-plan test-rust test-elixir ## Run all starter tests
+
+demo: build ## Compare Rust and Elixir outputs with the synthetic before and after cases
+	$(PYTHON) scripts/demo.py
+
+check: ## Run all starter checks in a stable order
+	$(MAKE) plan schema
+	$(MAKE) fmt-check
+	$(MAKE) lint
+	$(MAKE) test
+	$(MAKE) demo
+
+ci: check ## Add optimized Rust tests and verify the CSV is current
+	cargo test --workspace --locked --release
+	$(PYTHON) scripts/plan.py fresh
+
+release-check: ## Block on unfinished stories or missing reviewed evidence, never publish
+	$(PYTHON) scripts/plan.py release
+
+clean: ## Remove local build products only
+	cargo clean
+	cd elixir && mix clean

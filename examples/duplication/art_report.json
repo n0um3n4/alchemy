@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "kind": "incident_report",
+  "artifact_id": "art_report",
+  "run_id": "run_bbx_1",
+  "producer": "blackbox",
+  "payload": {
+    "findings": [
+      {
+        "rule": "duplicate_commit",
+        "confidence": "observed",
+        "evidence": [
+          {
+            "source_id": "art_source",
+            "seq": 1
+          },
+          {
+            "source_id": "art_source",
+            "seq": 4
+          }
+        ]
+      }
+    ],
+    "gaps": []
+  },
+  "input_ids": [
+    "art_source"
+  ]
+}

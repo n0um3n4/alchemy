@@ -1,0 +1,12 @@
+/target/
+/elixir/_build/
+/elixir/deps/
+/elixir/erl_crash.dump
+__pycache__/
+.venv/
+*.pyc
+.env
+.env.*
+/.local/
+/dist/
+.DS_Store

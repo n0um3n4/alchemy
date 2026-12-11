@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "kind": "impact_report",
+  "artifact_id": "art_impact",
+  "run_id": "run_ent_1",
+  "producer": "entropy",
+  "payload": {
+    "changed": [
+      "Inventory.Store"
+    ],
+    "affected": [
+      "Inventory.Worker"
+    ],
+    "suggested_scenarios": [
+      "worker_crash_after_commit"
+    ],
+    "coverage": "partial",
+    "unresolved_edges": 1
+  },
+  "input_ids": [
+    "diff-1"
+  ]
+}

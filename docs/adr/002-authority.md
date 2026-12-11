@@ -1,0 +1,15 @@
+# ADR ALC-002 • Keep authority outside model-generated input
+
+**Status** Proposed for M1 · **Reviewers** Platform owner and independent reviewer
+
+## Context
+
+An incident payload or a repository can contain misleading instructions. The lab can intentionally stop a worker. A model may propose a scenario or explain evidence, but a hallucinated path or operator identity cannot grant authority.
+
+## Decision
+
+Start with local stdio under a configured owner. Resolve references in a scoped registry. Register exact adapters and capabilities outside prompts. Allow only enumerated operations with deadlines, resource limits and verified ownership. Run labs in disposable environments. Require an approved scenario and explicit host authorization before any experiment. Use synthetic data in this repository, demos, release tests and model-facing examples.
+
+## Alternatives and tradeoffs
+
+Passing arbitrary commands or endpoints would shorten demo setup and hamper reliable isolation. A universal read-only policy would prevent testing and workflow scheduling. Narrow adapter grants require registration, revocation and auditing. Preserve a negative test for every new capability. Reopen before accepting remote clients, production targets, untrusted tenants or hosted models.

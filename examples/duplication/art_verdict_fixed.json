@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "kind": "verdict",
+  "artifact_id": "art_verdict_fixed",
+  "run_id": "run_par_2",
+  "producer": "paradox",
+  "payload": {
+    "model": "reservation_once_v1",
+    "verdict": "satisfied",
+    "reason": "no_duplicate",
+    "witness_op_ids": []
+  },
+  "input_ids": [
+    "art_history_fixed"
+  ]
+}

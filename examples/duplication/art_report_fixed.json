@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "kind": "incident_report",
+  "artifact_id": "art_report_fixed",
+  "run_id": "run_bbx_2",
+  "producer": "blackbox",
+  "payload": {
+    "findings": [],
+    "gaps": []
+  },
+  "input_ids": [
+    "art_source_fixed"
+  ]
+}

@@ -1,0 +1,45 @@
+# Entropy implementation plan
+
+**Owner** · Rust analysis maintainer  
+**Product question** · Which modules can this change affect, and which claims can the analyzer support with evidence?
+
+Read the [suite milestones](../../../ROADMAP.md), [interface proposal](RFC.md) and [decision on source extraction](ADR.md). Each stage builds on the previous stage. The numbers below are acceptance targets to verify on a release build.
+
+## ENT-1 Build a trustworthy graph
+
+Start after M1. Deliver a local stdio prototype for M2.
+
+- [ ] **ENT-1.1** As a maintainer, I can analyze two registered snapshots of a synthetic repository without running project code.
+  - **Acceptance** · Index both Rust and Elixir from immutable blobs. Include a malicious build script, an executable Mix file, a symlink outside the fixture and an oversized blob. Record skipped inputs and confirm that no sentinel file appears, no child process runs and no network request leaves the test sandbox.
+- [ ] **ENT-1.2** As a reviewer, I can see why one module depends on another.
+  - **Acceptance** · Commit a reviewed oracle of at least 20 supported and ten unresolved references per language. Match every supported edge, source span and direction. Preserve the unresolved cases as diagnostics. Compare serialized results after reversing enumeration order.
+- [ ] **ENT-1.3** As a developer, I can inspect an actual cycle and a concrete path to a dependent.
+  - **Acceptance** · Validate self-loops, diamonds, disconnected graphs and two cycles joined by one directed edge. Compare strongly connected components against mutual reachability on generated small graphs. Check every edge of each witness against the input.
+- [ ] **ENT-1.4** As an MCP client author, I can request an impact report without passing source text.
+  - **Acceptance** · Run discovery, a successful request, a missing snapshot, a forbidden reference and cancellation through stdio. Store the transcripts with run identifiers normalized. Confirm that other clients cannot retrieve the first client's artifacts.
+
+## ENT-2 Measure change over time
+
+Enter with ENT-1 complete. Deliver a beta for M3 with two independent sources of evidence.
+
+- [ ] **ENT-2.1** As a reviewer, I can distinguish new architectural violations from inherited ones.
+  - **Acceptance** · Compare base and head with one reviewed layer rule. Cover deletions, a split cycle, an expanded cycle and an unchanged legacy violation. Require a witness and source span for each new rule violation. Reject incompatible baselines.
+- [ ] **ENT-2.2** As an architect, I can inspect how modules evolve together.
+  - **Acceptance** · Reproduce the hand-calculated coupling example in the RFC. Test shallow history, a merge, a rename, a bulk reformat and a zero denominator. Report included and excluded counts with the analysis window.
+- [ ] **ENT-2.3** As a maintainer, I can identify functions whose branching grew during a change.
+  - **Acceptance** · Freeze an explicit per-language counting policy and fixtures for guards, match arms, nested functions and short-circuit operators. Show both counts for the same function key. Label ambiguous matches and suppress misleading deltas.
+- [ ] **ENT-2.4** As a release engineer, I get the same result from a cold index and an incremental update.
+  - **Acceptance** · Compare normalized output after each of 100 synthetic commits. Include deleted modules, an alias change, a parser upgrade and a mapping change. Inject an interrupted write. The next run must either reuse a verified generation or rebuild it.
+
+## ENT-3 Qualify the release candidate
+
+Enter after M4. At the M4 integration test, change the synthetic inventory store and use its report to suggest a reviewed ACKcident scenario. Test the same diff with the mapping absent. Preserve mandatory tests in both cases.
+
+- [ ] **ENT-3.1** As a suite operator, I can predict analysis cost.
+  - **Acceptance** · On four dedicated Linux CPU cores, 8 GiB RAM and local SSD, scan a published 50 MiB fixture of 5,000 source files, 10,000 modules and 40,000 resolved edges. Across 30 independent cold-index runs, target p95 ≤ 15 s and peak RSS ≤ 1 GiB. Across 100 warm queries affecting ≤ 200 nodes, target p95 ≤ 250 ms. Archive fixture digest, timings, build identity and OS cache policy.
+- [ ] **ENT-3.2** As an operator, I can contain expensive and malformed inputs.
+  - **Acceptance** · Run four concurrent requests for 60 minutes against a mixed corpus. Bound queue depth and memory, cancel a large traversal within two seconds, and reject excess work. Fuzz parsers and diff handling for one hour each. Preserve minimized failures and require zero unresolved crashes or hangs.
+- [ ] **ENT-3.3** As a release engineer, I can recover from a bad parser release.
+  - **Acceptance** · Shadow the candidate against the prior stable extractor or first-release baseline. Explain every changed golden result. Restore the prior build, invalidate the incompatible index and reproduce the reference report within ten minutes on the benchmark fixture. Attach the drill log to M5.
+
+M6 requires the suite release review as well as this evidence. Publish supported syntax and known blind spots alongside every release.

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "kind": "history",
+  "artifact_id": "art_history",
+  "run_id": "run_1",
+  "producer": "ackcident",
+  "payload": {
+    "model": "reservation_once_v1",
+    "complete": true,
+    "operations": [
+      {
+        "op_id": "op_1",
+        "client_id": "worker_1",
+        "key": "order_1",
+        "action": "reserve",
+        "start_tick": 1,
+        "end_tick": 2,
+        "outcome": "committed",
+        "result": 1
+      },
+      {
+        "op_id": "op_2",
+        "client_id": "worker_2",
+        "key": "order_1",
+        "action": "reserve",
+        "start_tick": 3,
+        "end_tick": 4,
+        "outcome": "committed",
+        "result": 1
+      }
+    ]
+  }
+}

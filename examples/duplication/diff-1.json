@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "kind": "git_diff",
+  "artifact_id": "diff-1",
+  "run_id": "run_diff",
+  "producer": "importer",
+  "payload": {
+    "base": "fixture-base",
+    "head": "fixture-head",
+    "files": [
+      "lib/inventory/store.ex"
+    ]
+  }
+}
