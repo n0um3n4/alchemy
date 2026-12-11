@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir test-probe demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir test-probe test-history-compat demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -68,6 +68,9 @@ test-probe: ## Exercise the test-only MCP probes after fetching probes/elixir de
 	$(PYTHON) probes/check_stdio.py
 	cargo test --locked -p alchemy-stdio-probe --test sdk_client -- --include-ignored
 
+test-history-compat: build ## Compare Rust and Elixir reservation history acceptance
+	$(PYTHON) scripts/check_history_compat.py
+
 test: test-plan test-rust test-elixir ## Run all starter tests
 
 demo: build ## Compare Rust and Elixir outputs with the synthetic before and after cases
@@ -79,7 +82,7 @@ check: ## Run all starter checks in a stable order
 	$(MAKE) fmt-check
 	$(MAKE) lint
 	$(MAKE) test
-	$(MAKE) demo
+	$(MAKE) demo test-history-compat
 
 ci: check ## Add optimized Rust tests and verify the CSV is current
 	cargo test --workspace --locked --release

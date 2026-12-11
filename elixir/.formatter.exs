@@ -1,1 +1,9 @@
-[inputs: ["fixture.exs", "mix.exs", ".formatter.exs", "{config,lib,test}/**/*.{ex,exs}"]]
+[
+  inputs: [
+    "fixture.exs",
+    "history_compat.exs",
+    "mix.exs",
+    ".formatter.exs",
+    "{config,lib,test}/**/*.{ex,exs}"
+  ]
+]
