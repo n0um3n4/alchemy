@@ -49,6 +49,13 @@ class ContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bad duplicate commit evidence"):
             demo.validate(entries)
 
+    def test_trace_sequences_must_increase_in_recorded_order(self):
+        entries = demo.fixtures()
+        events = entries["art_source"]["payload"]["events"]
+        events[1], events[2] = events[2], events[1]
+        with self.assertRaisesRegex(ValueError, "trace sequences must increase"):
+            demo.validate(entries)
+
     def test_unknown_outcome_requires_null(self):
         data = demo.fixtures()
         validator = demo.validate(data)

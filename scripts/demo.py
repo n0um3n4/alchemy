@@ -40,8 +40,13 @@ def validate(entries):
         require(r["input_ids"] == [t["artifact_id"]], "wrong report input")
         require(a["input_ids"] == [t["artifact_id"], r["artifact_id"]], "wrong agent inputs")
         require(a["payload"]["output_id"] == r["artifact_id"], "wrong agent output")
-        events = {event["seq"]: event for event in t["payload"]["events"]}
-        require(len(events) == len(t["payload"]["events"]), "duplicate trace sequence")
+        events = {}
+        last_seq = 0
+        for event in t["payload"]["events"]:
+            seq = event["seq"]
+            require(seq > last_seq, "trace sequences must increase")
+            events[seq] = event
+            last_seq = seq
         for finding in r["payload"]["findings"]:
             references = finding["evidence"]
             require(all(ref["source_id"] == t["artifact_id"] and ref["seq"] in events
