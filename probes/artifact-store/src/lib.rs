@@ -1,0 +1,361 @@
+//! Embedded M1.2 storage experiment for synthetic reservation histories.
+//! The host supplies the scope, private database location, quota, and clock.
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+const MAX_BYTES: usize = 1024 * 1024;
+const RETENTION_SECONDS: i64 = 24 * 60 * 60;
+const SWEEP_LIMIT: u32 = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StoreError {
+    InvalidArtifact,
+    InvalidScope,
+    DuplicateId,
+    QuotaExceeded,
+    Unavailable,
+    Storage,
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Storage
+    }
+}
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+pub struct Scope {
+    workspace: String,
+    owner: String,
+}
+
+impl Scope {
+    /// Construct a scope from the host's trusted identity configuration.
+    pub fn new(workspace: &str, owner: &str) -> Result<Self> {
+        if !valid_id(workspace) || !valid_id(owner) {
+            return Err(StoreError::InvalidScope);
+        }
+        Ok(Self {
+            workspace: workspace.into(),
+            owner: owner.into(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History<'a> {
+    schema_version: u32,
+    kind: String,
+    artifact_id: String,
+    run_id: String,
+    producer: String,
+    #[serde(borrow)]
+    payload: &'a RawValue,
+}
+
+pub struct Store {
+    conn: Connection,
+    quota_bytes: i64,
+}
+
+impl Store {
+    /// Open a probe database under an operator-controlled private directory.
+    pub fn open(path: &Path, quota_bytes: u32) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA synchronous = FULL;
+             CREATE TABLE IF NOT EXISTS histories (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                digest BLOB NOT NULL CHECK (length(digest) = 32),
+                bytes BLOB CHECK (length(bytes) BETWEEN 1 AND 1048576),
+                PRIMARY KEY (workspace, artifact_id)
+             ) STRICT;",
+        )?;
+        Ok(Self {
+            conn,
+            quota_bytes: i64::from(quota_bytes),
+        })
+    }
+
+    /// Commit the original bytes and their digest together. Incoming IDs name
+    /// synthetic fixtures and never participate in filesystem resolution.
+    pub fn publish_history(&mut self, scope: &Scope, bytes: &[u8], now: i64) -> Result<String> {
+        let history = validate_history(scope, bytes)?;
+        let expires_at = now
+            .checked_add(RETENTION_SECONDS)
+            .ok_or(StoreError::Storage)?;
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let existing: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM histories WHERE workspace = ?1 AND artifact_id = ?2)",
+            params![scope.workspace, history.artifact_id],
+            |row| row.get(0),
+        )?;
+        if existing {
+            return Err(StoreError::DuplicateId);
+        }
+
+        let used: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(length(bytes)), 0) FROM histories WHERE workspace = ?1",
+            [&scope.workspace],
+            |row| row.get(0),
+        )?;
+        let size = i64::try_from(bytes.len()).map_err(|_| StoreError::InvalidArtifact)?;
+        if used > self.quota_bytes - size {
+            return Err(StoreError::QuotaExceeded);
+        }
+        tx.execute(
+            "INSERT INTO histories (workspace, artifact_id, owner, expires_at, digest, bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                scope.workspace,
+                history.artifact_id,
+                scope.owner,
+                expires_at,
+                digest.as_slice(),
+                bytes
+            ],
+        )?;
+        tx.commit()?;
+        Ok(history.artifact_id)
+    }
+
+    /// An inaccessible, missing, expired, or corrupted history is unavailable.
+    pub fn read_history(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
+        if !valid_id(id) {
+            return Err(StoreError::Unavailable);
+        }
+        let (bytes, stored_digest): (Vec<u8>, Vec<u8>) = self
+            .conn
+            .query_row(
+                "SELECT bytes, digest FROM histories
+                 WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3 AND expires_at > ?4
+                   AND length(bytes) BETWEEN 1 AND 1048576 AND length(digest) = 32",
+                params![scope.workspace, id, scope.owner, now],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::Unavailable)?;
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        if digest.as_slice() != stored_digest {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(bytes)
+    }
+
+    /// Release expired payload quota in bounded batches. Keep each ID reserved
+    /// so a stale reference can never resolve to a different history.
+    pub fn sweep_expired(&mut self, scope: &Scope, now: i64) -> Result<usize> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let released = tx.execute(
+            "UPDATE histories SET bytes = NULL
+             WHERE rowid IN (
+                SELECT rowid FROM histories
+                WHERE workspace = ?1 AND owner = ?2 AND expires_at <= ?3 AND bytes IS NOT NULL
+                ORDER BY expires_at, artifact_id
+                LIMIT ?4
+             )",
+            params![scope.workspace, scope.owner, now, SWEEP_LIMIT],
+        )?;
+        tx.commit()?;
+        Ok(released)
+    }
+}
+
+fn validate_history<'a>(scope: &Scope, bytes: &'a [u8]) -> Result<History<'a>> {
+    if bytes.len() > MAX_BYTES || scope.owner != "ackcident" {
+        return Err(StoreError::InvalidArtifact);
+    }
+    let history: History<'_> =
+        serde_json::from_slice(bytes).map_err(|_| StoreError::InvalidArtifact)?;
+    if history.schema_version != 1
+        || history.kind != "history"
+        || history.producer != scope.owner
+        || !valid_id(&history.artifact_id)
+        || !valid_id(&history.run_id)
+        || alchemy_contracts::check(history.payload.get().as_bytes()).is_err()
+    {
+        return Err(StoreError::InvalidArtifact);
+    }
+    Ok(history)
+}
+
+fn valid_id(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NAIVE: &[u8] = include_bytes!("../../../examples/duplication/art_history.json");
+    const FIXED: &[u8] = include_bytes!("../../../examples/duplication/art_history_fixed.json");
+
+    #[test]
+    fn publication_survives_reopen_and_preserves_exact_bytes() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let path = dir.path().join("store.db");
+        let scope = Scope::new("demo", "ackcident")?;
+        let mut store = Store::open(&path, 8192)?;
+        assert_eq!(store.publish_history(&scope, NAIVE, 0)?, "art_history");
+        drop(store);
+
+        let store = Store::open(&path, 8192)?;
+        assert_eq!(store.read_history(&scope, "art_history", 1)?, NAIVE);
+        Ok(())
+    }
+
+    #[test]
+    fn bad_reads_return_the_same_error() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let scope = Scope::new("demo", "ackcident")?;
+        let mut store = Store::open(&dir.path().join("store.db"), 8192)?;
+        let id = store.publish_history(&scope, NAIVE, 0)?;
+        for (scope, id, now) in [
+            (Scope::new("other", "ackcident")?, id.as_str(), 1),
+            (Scope::new("demo", "blackbox")?, id.as_str(), 1),
+            (Scope::new("demo", "ackcident")?, "missing", 1),
+            (Scope::new("demo", "ackcident")?, "../art_history", 1),
+            (
+                Scope::new("demo", "ackcident")?,
+                id.as_str(),
+                RETENTION_SECONDS,
+            ),
+        ] {
+            assert_eq!(
+                store.read_history(&scope, id, now),
+                Err(StoreError::Unavailable)
+            );
+        }
+        store
+            .conn
+            .execute("UPDATE histories SET bytes = ?1", [FIXED])?;
+        assert_eq!(
+            store.read_history(&scope, &id, 1),
+            Err(StoreError::Unavailable)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_publication_never_consumes_quota() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let scope = Scope::new("demo", "ackcident")?;
+        let quota = u32::try_from(NAIVE.len()).map_err(|_| StoreError::Storage)?;
+        let mut store = Store::open(&dir.path().join("store.db"), quota)?;
+        let wrong_producer = std::str::from_utf8(NAIVE)
+            .map_err(|_| StoreError::InvalidArtifact)?
+            .replace("ackcident", "blackbox");
+        assert_eq!(
+            store.publish_history(&scope, wrong_producer.as_bytes(), 0),
+            Err(StoreError::InvalidArtifact)
+        );
+        let id = store.publish_history(&scope, NAIVE, 0)?;
+        assert_eq!(
+            store.publish_history(&scope, NAIVE, 0),
+            Err(StoreError::DuplicateId)
+        );
+        assert_eq!(
+            store.publish_history(&scope, FIXED, 0),
+            Err(StoreError::QuotaExceeded)
+        );
+        assert_eq!(store.read_history(&scope, &id, 1)?, NAIVE);
+        Ok(())
+    }
+
+    #[test]
+    fn uncommitted_history_is_invisible_and_rollback_releases_quota() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let scope = Scope::new("demo", "ackcident")?;
+        let quota = u32::try_from(NAIVE.len()).map_err(|_| StoreError::Storage)?;
+        let path = dir.path().join("store.db");
+        let mut writer = Store::open(&path, quota)?;
+        let reader = Store::open(&path, quota)?;
+
+        let tx = writer
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let digest: [u8; 32] = Sha256::digest(NAIVE).into();
+        tx.execute(
+            "INSERT INTO histories VALUES ('demo', 'art_history', 'ackcident', 100, ?1, ?2)",
+            params![digest.as_slice(), NAIVE],
+        )?;
+        assert_eq!(
+            reader.read_history(&scope, "art_history", 1),
+            Err(StoreError::Unavailable)
+        );
+        drop(tx);
+        assert_eq!(
+            reader.read_history(&scope, "art_history", 1),
+            Err(StoreError::Unavailable)
+        );
+        writer.publish_history(&scope, NAIVE, 0)?;
+        assert_eq!(reader.read_history(&scope, "art_history", 1)?, NAIVE);
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_cleanup_preserves_payloads_and_successful_cleanup_reserves_ids() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let scope = Scope::new("demo", "ackcident")?;
+        let other = Scope::new("other", "ackcident")?;
+        let quota = u32::try_from(NAIVE.len() + FIXED.len()).map_err(|_| StoreError::Storage)?;
+        let mut store = Store::open(&dir.path().join("store.db"), quota)?;
+        store.publish_history(&scope, NAIVE, 0)?;
+        store.publish_history(&scope, FIXED, 0)?;
+        store.publish_history(&other, NAIVE, 0)?;
+        let fresh = std::str::from_utf8(NAIVE)
+            .map_err(|_| StoreError::InvalidArtifact)?
+            .replace("art_history", "art_new");
+        store.conn.execute_batch(
+            "CREATE TRIGGER interrupt_sweep BEFORE UPDATE OF bytes ON histories
+             WHEN OLD.artifact_id = 'art_history_fixed'
+             BEGIN SELECT RAISE(ABORT, 'synthetic interruption'); END;",
+        )?;
+        assert_eq!(
+            store.sweep_expired(&scope, RETENTION_SECONDS),
+            Err(StoreError::Storage)
+        );
+        let retained: u32 = store.conn.query_row(
+            "SELECT count(bytes) FROM histories WHERE workspace = 'demo'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(retained, 2);
+        assert_eq!(
+            store.publish_history(&scope, fresh.as_bytes(), RETENTION_SECONDS),
+            Err(StoreError::QuotaExceeded)
+        );
+
+        store.conn.execute_batch("DROP TRIGGER interrupt_sweep;")?;
+        assert_eq!(store.sweep_expired(&scope, RETENTION_SECONDS)?, 2);
+        assert_eq!(store.sweep_expired(&scope, RETENTION_SECONDS)?, 0);
+        assert_eq!(
+            store.publish_history(&scope, NAIVE, RETENTION_SECONDS),
+            Err(StoreError::DuplicateId)
+        );
+        assert_eq!(
+            store.publish_history(&scope, fresh.as_bytes(), RETENTION_SECONDS)?,
+            "art_new"
+        );
+        assert_eq!(store.read_history(&other, "art_history", 1)?, NAIVE);
+        Ok(())
+    }
+}
