@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/alchemy-contracts", "probes/rust"]
+members = ["crates/alchemy-contracts", "probes/rust", "probes/artifact-store"]
 resolver = "3"
 
 [workspace.package]
