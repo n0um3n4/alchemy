@@ -40,10 +40,16 @@ def validate(entries):
         require(r["input_ids"] == [t["artifact_id"]], "wrong report input")
         require(a["input_ids"] == [t["artifact_id"], r["artifact_id"]], "wrong agent inputs")
         require(a["payload"]["output_id"] == r["artifact_id"], "wrong agent output")
-        seqs = {e["seq"] for e in t["payload"]["events"]}
+        events = {event["seq"]: event for event in t["payload"]["events"]}
+        require(len(events) == len(t["payload"]["events"]), "duplicate trace sequence")
         for finding in r["payload"]["findings"]:
-            require(all(e["source_id"] == t["artifact_id"] and e["seq"] in seqs
-                        for e in finding["evidence"]), "bad evidence")
+            references = finding["evidence"]
+            require(all(ref["source_id"] == t["artifact_id"] and ref["seq"] in events
+                        for ref in references), "bad evidence")
+            first, second = (events[ref["seq"]] for ref in references)
+            require(first["event"] == second["event"] == "committed"
+                    and first["operation_id"] == second["operation_id"]
+                    and first["attempt"] != second["attempt"], "bad duplicate commit evidence")
         effects = sum(op["result"] for op in h["payload"]["operations"])
         require(effects == (1 if suffix else 2), "unexpected effect count")
     return validator

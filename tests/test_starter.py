@@ -42,6 +42,13 @@ class ContractTest(unittest.TestCase):
             item["payload"]["files"] = [path]
             self.assertFalse(validator.is_valid(item))
 
+    def test_duplicate_commit_rejects_worker_crash_as_evidence(self):
+        entries = demo.fixtures()
+        # Sequence 2 exists in art_source but records the crash, not a commit.
+        entries["art_report"]["payload"]["findings"][0]["evidence"][1]["seq"] = 2
+        with self.assertRaisesRegex(ValueError, "bad duplicate commit evidence"):
+            demo.validate(entries)
+
     def test_unknown_outcome_requires_null(self):
         data = demo.fixtures()
         validator = demo.validate(data)
