@@ -6,8 +6,10 @@ use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, marker::PhantomData};
 
+mod incident_report;
 mod trace;
 mod verdict;
+pub use incident_report::check_incident_report_envelope;
 pub use trace::check_failure_trace_envelope;
 pub use verdict::check_verdict_envelope;
 
@@ -51,6 +53,43 @@ struct AckcidentEnvelope<T> {
     run_id: String,
     producer: String,
     payload: T,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SingleInputEnvelope<T> {
+    schema_version: u32,
+    kind: String,
+    artifact_id: String,
+    run_id: String,
+    producer: String,
+    input_ids: [String; 1],
+    payload: JsonObject<T>,
+}
+
+fn decode_single_input_envelope<'de, T: Deserialize<'de>>(
+    bytes: &'de [u8],
+    kind: &str,
+    producer: &str,
+    invalid: &'static str,
+) -> Result<SingleInputEnvelope<T>, &'static str> {
+    if bytes.len() > MAX_BYTES {
+        return Err("too_large");
+    }
+    let JsonObject(envelope): JsonObject<SingleInputEnvelope<T>> =
+        serde_json::from_slice(bytes).map_err(|_| invalid)?;
+    let [input_id] = &envelope.input_ids;
+    if envelope.schema_version != 1
+        || envelope.kind != kind
+        || envelope.producer != producer
+        || !valid_id(&envelope.artifact_id)
+        || !valid_id(&envelope.run_id)
+        || !valid_id(input_id)
+        || &envelope.artifact_id == input_id
+    {
+        return Err(invalid);
+    }
+    Ok(envelope)
 }
 
 fn decode_ackcident_envelope<'de, T: Deserialize<'de>>(
