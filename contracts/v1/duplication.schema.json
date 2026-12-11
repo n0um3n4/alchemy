@@ -294,7 +294,8 @@
             "$ref": "#/$defs/id"
           },
           "minItems": 0,
-          "maxItems": 2
+          "maxItems": 2,
+          "uniqueItems": true
         }
       },
       "required": [
@@ -302,6 +303,29 @@
         "verdict",
         "reason",
         "witness_op_ids"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "verdict": {"const": "violated"},
+            "reason": {"const": "duplicate_effect"},
+            "witness_op_ids": {"minItems": 2}
+          }
+        },
+        {
+          "properties": {
+            "verdict": {"const": "satisfied"},
+            "reason": {"const": "no_duplicate"},
+            "witness_op_ids": {"maxItems": 0}
+          }
+        },
+        {
+          "properties": {
+            "verdict": {"const": "inconclusive"},
+            "reason": {"enum": ["unknown_outcome", "incomplete_history", "budget_exhausted"]},
+            "witness_op_ids": {"maxItems": 0}
+          }
+        }
       ]
     },
     "incident_report": {

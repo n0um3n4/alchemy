@@ -237,6 +237,11 @@ impl Store {
             return Err(StoreError::Unavailable);
         }
         self.read_authorized(scope, &history, now, Some(generation))?;
+        let (artifact_id, history_id) = alchemy_contracts::check_verdict_envelope(&bytes)
+            .map_err(|_| StoreError::Unavailable)?;
+        if artifact_id != id || history_id != history {
+            return Err(StoreError::Unavailable);
+        }
         tx.commit()?;
         Ok(bytes)
     }
@@ -442,6 +447,43 @@ mod tests {
         let fresh = reader.lease_history(&checker, &history, 7)?;
         fresh.publish_verdict("art_new", "other_run", 8)?;
         assert!(reader.read_verdict(&checker, "art_new", 9).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn verdict_envelope_must_match_the_stored_identity_and_lineage() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+        let mut store = Store::open(&dir.path().join("store.db"), 8192)?;
+        let owner = Scope::new("demo", "ackcident")?;
+        let checker = Scope::new("demo", "paradox")?;
+        let history = store.publish_history(&owner, NAIVE, 0)?;
+        store.grant_read(&owner, &checker, &history, 1, 100)?;
+        store
+            .lease_history(&checker, &history, 2)?
+            .publish_verdict("verdict", "run", 3)?;
+        let original: serde_json::Value =
+            serde_json::from_slice(&store.read_verdict(&checker, "verdict", 4)?)
+                .map_err(|_| StoreError::Storage)?;
+
+        for (field, value) in [
+            ("artifact_id", serde_json::json!("different_verdict")),
+            ("input_ids", serde_json::json!(["different_history"])),
+            ("payload", serde_json::json!(null)),
+        ] {
+            let mut edited = original.clone();
+            edited[field] = value;
+            let bytes = serde_json::to_vec(&edited).map_err(|_| StoreError::Storage)?;
+            let digest = Sha256::digest(&bytes);
+            store.conn.execute(
+                "UPDATE verdicts SET bytes = ?1, digest = ?2 WHERE artifact_id = 'verdict'",
+                params![bytes, digest.as_slice()],
+            )?;
+            assert_eq!(
+                store.read_verdict(&checker, "verdict", 4).err(),
+                Some(StoreError::Unavailable),
+                "edited {field}"
+            );
+        }
         Ok(())
     }
 
