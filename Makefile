@@ -138,6 +138,10 @@ test-blackbox-queue: build-blackbox ## Separate backlog trends from retry bursts
 test-blackbox-replay: build-blackbox ## Replay sealed traces with different workers, chunks, and rule revisions
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_replay.py
 
+.PHONY: test-blackbox-recovery
+test-blackbox-recovery: build-blackbox ## Verify interrupted trace imports and immutable retry behavior
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_recovery.py
+
 test-entropy: ## Verify source extraction, graph witnesses and the Entropy stdio server
 	cargo test --locked --release -p entropy
 	cargo build --locked --release -p entropy

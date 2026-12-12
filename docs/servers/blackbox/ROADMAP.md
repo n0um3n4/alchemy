@@ -30,8 +30,9 @@ At M3, add versioned investigation rules and independently labeled data. Freeze 
 - [x] **BBX-2.3** As a reviewer, I can reproduce a report and understand what changed.
   - Replay the same sealed bundle under different worker counts and input chunk sizes. Compare canonical findings byte for byte. Change one rule version and check that the manifest and relevant finding change.
   - `make test-blackbox-replay` compares sealed results under three importer configurations and records the finding changed by the alternate rule in `dist/bbx-2-replay.json`.
-- [ ] **BBX-2.4** As a platform operator, I can resume an interrupted import without mixing snapshots.
+- [x] **BBX-2.4** As a platform operator, I can resume an interrupted import without mixing snapshots.
   - Interrupt parsing, indexing and publication independently. Verify that readers see only a complete snapshot and that restarting the import leaves no duplicated events or abandoned temporary files.
+  - `make test-blackbox-recovery` stops the importer at parsing, indexing and both sides of publication. It records visibility, idempotent retry and absence of leftover staging files in `dist/bbx-2-recovery.json`.
 
 ## BBX-3 Release candidate with measured accuracy
 
