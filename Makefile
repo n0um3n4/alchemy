@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir test-probe build-artifact-compat test-artifact-compat test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir test-probe test-tool-contracts build-artifact-compat test-artifact-compat test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -70,6 +70,9 @@ test-probe: ## Exercise the test-only MCP probes after fetching probes/elixir de
 	$(PYTHON) probes/check_stdio.py
 	cargo test --locked -p alchemy-stdio-probe --test sdk_client -- --include-ignored
 
+test-tool-contracts: ## Validate the proposed MCP input schemas and synthetic calls
+	$(PYTHON) scripts/check_tool_contracts.py
+
 build-artifact-compat: build
 	cargo build --locked -p alchemy-contracts --example artifact_compat
 
@@ -101,7 +104,7 @@ demo: build ## Compare Rust and Elixir outputs with the synthetic before and aft
 	$(PYTHON) scripts/check_fixture_data.py --redaction
 
 check: ## Run all starter checks in a stable order
-	$(MAKE) plan schema
+	$(MAKE) plan schema test-tool-contracts
 	$(MAKE) fmt-check
 	$(MAKE) lint
 	$(MAKE) test

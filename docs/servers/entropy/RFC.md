@@ -31,7 +31,13 @@ The analyzer reads bounded source blobs. Skip symlinks, submodules, binaries and
 | `entropy_drift` | `diff_id`, `policy_id` | Added and removed layer violations, cycles and per-function branch deltas |
 | `entropy_coupling` | `history_id`, `module` | Pair counts, window, exclusions and ranking |
 
-Example tool arguments for `entropy_impact` are `{"diff_id":"diff-1"}`. A reviewed registry maps the worker to an ACKcident scenario. The output artifact uses the shared envelope and this `impact_report` payload.
+The integration example calls `entropy_impact` with the registered diff.
+
+```json
+{"name":"entropy_impact","arguments":{"diff_id":"diff-1"}}
+```
+
+A reviewed registry maps the worker to an ACKcident scenario. The output artifact uses the shared envelope and this `impact_report` payload.
 
 ```json
 {

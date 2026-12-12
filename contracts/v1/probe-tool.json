@@ -1,0 +1,20 @@
+{
+  "name": "alchemy_probe",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id"],
+    "properties": {
+      "id": {"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^A-Za-z0-9_-]"}}
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "revision"],
+    "properties": {
+      "id": {"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^A-Za-z0-9_-]"}},
+      "revision": {"const": "probe_v1"}
+    }
+  }
+}
