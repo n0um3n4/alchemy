@@ -92,7 +92,7 @@ async def verify(product):
         if product in ("ackcident", "synapse", "blackbox"):
             escript = shutil.which("escript")
             assert escript is not None
-            env["PATH"] += f":{Path(escript).parent}"
+            env["PATH"] = f"{binary.parent}:{Path(escript).parent}:{os.defpath}"
 
         if product == "ackcident":
             db = stack.enter_context(disposable_postgres())
