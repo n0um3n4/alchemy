@@ -3,7 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
-use std::{ops::Range, path::Path};
+use std::{collections::BTreeSet, ops::Range, path::Path};
 
 mod capability;
 pub use capability::{AuthorizedCheck, CapabilityPolicy};
@@ -62,6 +62,20 @@ pub struct RegisteredDelta<'a> {
     pub files: &'a [&'a str],
 }
 
+/// Approved recommendations for a diff, resolved by the host's scenario registry.
+pub struct ScenarioMap<'a> {
+    pub workspace: &'a str,
+    pub diff_id: &'a str,
+    pub revision: &'a str,
+    pub scenarios: &'a [&'a str],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoredImpactReport {
+    pub bytes: Vec<u8>,
+    pub scenario_map_revision: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SourceKind {
     History,
@@ -90,6 +104,7 @@ impl SourceKind {
 enum DerivedKind {
     Verdict,
     IncidentReport,
+    ImpactReport,
 }
 
 impl DerivedKind {
@@ -97,6 +112,7 @@ impl DerivedKind {
         match self {
             Self::Verdict => SourceKind::History,
             Self::IncidentReport => SourceKind::FailureTrace,
+            Self::ImpactReport => SourceKind::GitDiff,
         }
     }
 
@@ -104,6 +120,7 @@ impl DerivedKind {
         match self {
             Self::Verdict => ("verdicts", "history_id", "history_generation"),
             Self::IncidentReport => ("incident_reports", "trace_id", "trace_generation"),
+            Self::ImpactReport => ("impact_reports", "diff_id", "diff_generation"),
         }
     }
 }
@@ -175,6 +192,56 @@ impl ReadLease<'_> {
         Ok(id)
     }
 
+    /// Record an Entropy report for the leased diff and its approved scenario map.
+    pub fn publish_impact_report(
+        &self,
+        bytes: &[u8],
+        scenario_map: Option<&ScenarioMap<'_>>,
+        now: i64,
+    ) -> Result<String> {
+        if self.kind != SourceKind::GitDiff || self.scope.owner != "entropy" {
+            return Err(StoreError::InvalidArtifact);
+        }
+        let report = alchemy_contracts::impact_report_references(bytes)
+            .map_err(|_| StoreError::InvalidArtifact)?;
+        if report.diff_id != self.id {
+            return Err(StoreError::InvalidArtifact);
+        }
+        let revision = match scenario_map {
+            Some(map) => {
+                if map.workspace != self.scope.workspace || map.diff_id != self.id {
+                    return Err(StoreError::Unavailable);
+                }
+                let approved: BTreeSet<_> = map.scenarios.iter().copied().collect();
+                if !valid_id(map.revision)
+                    || !report
+                        .suggested_scenarios
+                        .iter()
+                        .all(|scenario| approved.contains(scenario.as_str()))
+                {
+                    return Err(StoreError::InvalidArtifact);
+                }
+                Some(map.revision)
+            }
+            None if report.suggested_scenarios.is_empty() => None,
+            None => return Err(StoreError::InvalidArtifact),
+        };
+
+        let tx = Transaction::new_unchecked(&self.store.conn, TransactionBehavior::Immediate)?;
+        self.read(now)?;
+        let id = report.artifact_id;
+        let (expires_at, digest) = self.prepare_derived_write(&tx, &id, bytes, now)?;
+        tx.execute(
+            "INSERT INTO impact_reports
+             (workspace, artifact_id, owner, expires_at, digest, bytes, diff_id, diff_generation, scenario_map_revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![self.scope.workspace, id, self.scope.owner, expires_at, digest.as_slice(),
+                bytes, self.id, self.generation, revision],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
     fn insert_derived(
         &self,
         tx: &Transaction<'_>,
@@ -183,11 +250,7 @@ impl ReadLease<'_> {
         bytes: &[u8],
         now: i64,
     ) -> Result<()> {
-        Store::validate_capacity(tx, self.store.quota_bytes, self.scope, id, bytes.len())?;
-        let expires_at = now
-            .checked_add(DERIVED_RETENTION_SECONDS)
-            .ok_or(StoreError::Storage)?;
-        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let (expires_at, digest) = self.prepare_derived_write(tx, id, bytes, now)?;
         let (table, source_id, source_generation) = kind.columns();
         tx.execute(
             &format!(
@@ -199,6 +262,20 @@ impl ReadLease<'_> {
                 bytes, self.id, self.generation],
         )?;
         Ok(())
+    }
+
+    fn prepare_derived_write(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<(i64, [u8; 32])> {
+        Store::validate_capacity(tx, self.store.quota_bytes, self.scope, id, bytes.len())?;
+        let expires_at = now
+            .checked_add(DERIVED_RETENTION_SECONDS)
+            .ok_or(StoreError::Storage)?;
+        Ok((expires_at, Sha256::digest(bytes).into()))
     }
 }
 
@@ -286,6 +363,19 @@ impl Store {
                 expires_at INTEGER,
                 PRIMARY KEY (workspace, artifact_id, reader),
                 FOREIGN KEY (workspace, artifact_id) REFERENCES git_diffs (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS impact_reports (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                digest BLOB NOT NULL CHECK (length(digest) = 32),
+                bytes BLOB CHECK (length(bytes) BETWEEN 1 AND 1048576),
+                diff_id TEXT NOT NULL,
+                diff_generation INTEGER NOT NULL CHECK (diff_generation > 0),
+                scenario_map_revision TEXT CHECK (length(scenario_map_revision) BETWEEN 1 AND 64),
+                PRIMARY KEY (workspace, artifact_id),
+                FOREIGN KEY (workspace, diff_id) REFERENCES git_diffs (workspace, artifact_id)
              ) STRICT;",
         )?;
         Ok(Self {
@@ -381,7 +471,8 @@ impl Store {
                UNION ALL SELECT 1 FROM verdicts WHERE workspace = ?1 AND artifact_id = ?2
                UNION ALL SELECT 1 FROM failure_traces WHERE workspace = ?1 AND artifact_id = ?2
                UNION ALL SELECT 1 FROM incident_reports WHERE workspace = ?1 AND artifact_id = ?2
-               UNION ALL SELECT 1 FROM git_diffs WHERE workspace = ?1 AND artifact_id = ?2)",
+               UNION ALL SELECT 1 FROM git_diffs WHERE workspace = ?1 AND artifact_id = ?2
+               UNION ALL SELECT 1 FROM impact_reports WHERE workspace = ?1 AND artifact_id = ?2)",
             params![scope.workspace, id],
             |row| row.get(0),
         )?;
@@ -396,6 +487,7 @@ impl Store {
                  UNION ALL SELECT bytes FROM failure_traces WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM incident_reports WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM git_diffs WHERE workspace = ?1
+                 UNION ALL SELECT bytes FROM impact_reports WHERE workspace = ?1
              )",
             [&scope.workspace],
             |row| row.get(0),
@@ -410,11 +502,28 @@ impl Store {
     /// Resolve the verdict and its input against a single database snapshot.
     pub fn read_verdict(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
         self.read_derived(DerivedKind::Verdict, scope, id, now)
+            .map(|(bytes, _)| bytes)
     }
 
     /// Resolve the report and its source trace against a single database snapshot.
     pub fn read_incident_report(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
         self.read_derived(DerivedKind::IncidentReport, scope, id, now)
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// Load the report and its map revision while rechecking the original diff grant.
+    pub fn read_impact_report(
+        &self,
+        scope: &Scope,
+        id: &str,
+        now: i64,
+    ) -> Result<StoredImpactReport> {
+        let (bytes, scenario_map_revision) =
+            self.read_derived(DerivedKind::ImpactReport, scope, id, now)?;
+        Ok(StoredImpactReport {
+            bytes,
+            scenario_map_revision,
+        })
     }
 
     fn read_derived(
@@ -423,21 +532,31 @@ impl Store {
         scope: &Scope,
         id: &str,
         now: i64,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, Option<String>)> {
         if !valid_id(id) {
             return Err(StoreError::Unavailable);
         }
         let tx = self.conn.unchecked_transaction()?;
         let (table, source_id, source_generation) = kind.columns();
-        let (bytes, digest, source_ref, generation): (Vec<u8>, Vec<u8>, String, i64) = tx
+        let revision_column = match kind {
+            DerivedKind::ImpactReport => "scenario_map_revision",
+            _ => "NULL",
+        };
+        let (bytes, digest, source_ref, generation, revision): (
+            Vec<u8>,
+            Vec<u8>,
+            String,
+            i64,
+            Option<String>,
+        ) = tx
             .query_row(
                 &format!(
-                    "SELECT bytes, digest, {source_id}, {source_generation} FROM {table}
+                    "SELECT bytes, digest, {source_id}, {source_generation}, {revision_column} FROM {table}
                      WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3 AND expires_at > ?4
                        AND length(bytes) BETWEEN 1 AND 1048576"
                 ),
                 params![scope.workspace, id, scope.owner, now],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()?
             .ok_or(StoreError::Unavailable)?;
@@ -452,13 +571,23 @@ impl Store {
             DerivedKind::IncidentReport => {
                 alchemy_contracts::check_incident_report_source(&bytes, &source)
             }
+            DerivedKind::ImpactReport => {
+                let report = alchemy_contracts::impact_report_references(&bytes)
+                    .map_err(|_| StoreError::Unavailable)?;
+                if revision.as_deref().is_some_and(|value| !valid_id(value))
+                    || (revision.is_none() && !report.suggested_scenarios.is_empty())
+                {
+                    return Err(StoreError::Unavailable);
+                }
+                Ok((report.artifact_id, report.diff_id))
+            }
         }
         .map_err(|_| StoreError::Unavailable)?;
         if artifact_id != id || source_id != source_ref {
             return Err(StoreError::Unavailable);
         }
         tx.commit()?;
-        Ok(bytes)
+        Ok((bytes, revision))
     }
 
     /// An inaccessible, missing, expired, or corrupted history is unavailable.
@@ -688,6 +817,7 @@ impl Store {
             "failure_traces",
             "incident_reports",
             "git_diffs",
+            "impact_reports",
         ] {
             let remaining = SWEEP_LIMIT
                 .saturating_sub(u32::try_from(released).map_err(|_| StoreError::Storage)?);
