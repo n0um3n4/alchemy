@@ -11,41 +11,40 @@ const MAX_OPERATIONS: usize = 24;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RegisterHistory {
+pub(super) struct RegisterHistory {
     model: String,
-    #[serde(rename = "complete")]
-    _complete: bool,
-    operations: Vec<JsonObject<RegisterOperation>>,
+    pub complete: bool,
+    pub operations: Vec<JsonObject<RegisterOperation>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RegisterOperation {
-    op_id: String,
+pub(super) struct RegisterOperation {
+    pub op_id: String,
     client_id: String,
     key: String,
-    action: Action,
+    pub action: Action,
     #[serde(deserialize_with = "normalize_integer_zero")]
-    start_tick: u64,
+    pub start_tick: u64,
     #[serde(deserialize_with = "normalize_integer_zero")]
-    end_tick: u64,
-    outcome: Outcome,
+    pub end_tick: u64,
+    pub outcome: Outcome,
     #[serde(deserialize_with = "normalize_integer_zero")]
-    value: Option<i32>,
+    pub value: Option<i32>,
     #[serde(deserialize_with = "normalize_integer_zero")]
-    result: Option<i32>,
+    pub result: Option<i32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Action {
+pub(super) enum Action {
     Read,
     Write,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Outcome {
+pub(super) enum Outcome {
     Committed,
     Aborted,
     Unknown,
@@ -53,6 +52,14 @@ enum Outcome {
 
 /// Validate the proposed v1 single-register evidence envelope.
 pub fn validate_register_history_envelope(input: &[u8]) -> Result<(), &'static str> {
+    parse_register(input).map(drop)
+}
+
+pub fn register_history_id(input: &[u8]) -> Result<String, &'static str> {
+    parse_register(input).map(|(id, _)| id)
+}
+
+pub(super) fn parse_register(input: &[u8]) -> Result<(String, RegisterHistory), &'static str> {
     let envelope: OriginalEnvelope<&RawValue> =
         decode_original_envelope(input, "history", "ackcident", INVALID)?;
     let JsonObject(mut history): JsonObject<RegisterHistory> =
@@ -91,5 +98,5 @@ pub fn validate_register_history_envelope(input: &[u8]) -> Result<(), &'static s
             return Err(INVALID);
         }
     }
-    Ok(())
+    Ok((envelope.artifact_id, history))
 }

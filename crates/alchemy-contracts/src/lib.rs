@@ -10,6 +10,7 @@ mod agent_run;
 mod entropy;
 mod incident_report;
 mod register_history;
+mod register_search;
 pub mod tool_failure;
 mod trace;
 mod verdict;
@@ -19,7 +20,10 @@ pub use entropy::{
     check_impact_report_envelope, impact_report_references,
 };
 pub use incident_report::{check_incident_report_envelope, check_incident_report_source};
-pub use register_history::validate_register_history_envelope;
+pub use register_history::{register_history_id, validate_register_history_envelope};
+pub use register_search::{
+    RegisterAnalysis, RegisterError, RegisterLimits, SearchCharges, check_register_history_envelope,
+};
 pub use trace::{check_failure_trace_envelope, failure_trace_id};
 pub use verdict::check_verdict_envelope;
 
