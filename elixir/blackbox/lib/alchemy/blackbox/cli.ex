@@ -2,7 +2,7 @@ defmodule Alchemy.Blackbox.Cli do
   @moduledoc false
   require Logger
   alias Alchemy.{Artifact, Trace}
-  alias Alchemy.Blackbox.{Deployment, Ordering, Otlp, Server, Store}
+  alias Alchemy.Blackbox.{Deployment, Ordering, Otlp, QueueSamples, Server, Store}
 
   def main(args) do
     Logger.configure(level: :none)
@@ -81,6 +81,37 @@ defmodule Alchemy.Blackbox.Cli do
 
   defp run(["report", directory, workspace, id]) do
     with {:ok, store} <- Store.open(directory, workspace), do: Store.get(store, id, "report")
+  end
+
+  defp run(["import-queue", directory, workspace, id, file]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         {:ok, bytes} <- read(file),
+         {:ok, evidence} <- QueueSamples.seal(bytes),
+         :ok <- Store.put(store, id, "queue", evidence) do
+      {:ok, Map.take(evidence, ["normalizer", "source_sha256"])}
+    end
+  end
+
+  defp run(["queue", directory, workspace, source, queue, finish]) do
+    with {minute, ""} <- Integer.parse(finish),
+         {:ok, store} <- Store.open(directory, workspace),
+         {:ok, evidence} <- Store.get(store, source, "queue") do
+      QueueSamples.compare(evidence, source, queue, minute)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_input}
+    end
+  end
+
+  defp run(["queue-evidence", directory, workspace, source, seq]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         {ordinal, ""} when ordinal > 0 <- Integer.parse(seq),
+         {:ok, evidence} <- Store.get(store, source, "queue"),
+         %{} = record <- Enum.find(evidence["samples"], &(&1["seq"] == ordinal)) do
+      {:ok, Map.put(record, "source_id", source)}
+    else
+      _ -> {:error, :unavailable_reference}
+    end
   end
 
   defp run(["order", directory, workspace, id, left, right, clock_error | sequence]) do
