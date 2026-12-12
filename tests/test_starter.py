@@ -100,6 +100,25 @@ class ContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "affected modules include changed modules"):
             demo.validate(entries)
 
+    def test_each_agent_run_requires_matching_output_and_source(self):
+        entries = demo.fixtures()
+        extra = deepcopy(entries["art_agent"])
+        extra["artifact_id"] = "art_agent_extra"
+        entries[extra["artifact_id"]] = extra
+        demo.validate(entries)
+
+        for inputs, output, error in (
+            (["art_source", "art_report"], "art_source", "wrong agent output"),
+            (["art_agent_extra", "art_report"], "art_report", "agent run references itself"),
+            (["diff-1", "art_report"], "art_report", "wrong agent parent kind"),
+            (["art_source", "art_report_fixed"], "art_report_fixed", "wrong agent report source"),
+        ):
+            with self.subTest(inputs=inputs, output=output):
+                extra["input_ids"] = inputs
+                extra["payload"]["output_id"] = output
+                with self.assertRaisesRegex(ValueError, error):
+                    demo.validate(entries)
+
     def test_duplicate_commit_rejects_worker_crash_as_evidence(self):
         entries = demo.fixtures()
         # Sequence 2 exists in art_source but records the crash, not a commit.

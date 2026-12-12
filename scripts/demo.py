@@ -91,6 +91,16 @@ def fixtures():
     return entries
 
 
+def validate_agent_run(entries, run):
+    source_id, report_id = run["input_ids"]
+    require(run["artifact_id"] not in run["input_ids"], "agent run references itself")
+    require(run["payload"]["output_id"] == report_id, "wrong agent output")
+    report = entries[report_id]
+    require(entries[source_id]["kind"] == "failure_trace" and report["kind"] == "incident_report",
+            "wrong agent parent kind")
+    require(report["input_ids"] == [source_id], "wrong agent report source")
+
+
 def validate(entries):
     from jsonschema import Draft202012Validator
     schema = json.loads((ROOT / "contracts/v1/duplication.schema.json").read_text())
@@ -99,6 +109,10 @@ def validate(entries):
     for key, entry in entries.items():
         require(validator.is_valid(entry), f"schema violation in {key}")
         require(all(i in entries for i in entry.get("input_ids", [])), f"missing parent of {key}")
+    for entry in entries.values():
+        if entry["kind"] == "agent_run":
+            validate_agent_run(entries, entry)
+
     impact = entries["art_impact"]
     require(impact["input_ids"] == ["diff-1"], "incorrect diff")
     payload = impact["payload"]
@@ -111,7 +125,6 @@ def validate(entries):
         require(v["input_ids"] == [h["artifact_id"]], "wrong verdict input")
         require(r["input_ids"] == [t["artifact_id"]], "wrong report input")
         require(a["input_ids"] == [t["artifact_id"], r["artifact_id"]], "wrong agent inputs")
-        require(a["payload"]["output_id"] == r["artifact_id"], "wrong agent output")
         events = {}
         gaps = []
         last_seq = 0
