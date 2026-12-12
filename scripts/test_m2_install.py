@@ -85,7 +85,7 @@ async def verify(product):
         state.mkdir(mode=0o700)
         binaries, installed = install(product, cwd)
         binary = binaries[0]
-        env = {"PATH": f"{binary.parent}:{os.defpath}", "LC_ALL": "C"}
+        env = {"PATH": f"{binary.parent}:{os.defpath}", "LC_ALL": "C.UTF-8"}
         db = None
         command = [binary, "stdio", state, "lab"]
 
