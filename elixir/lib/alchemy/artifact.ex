@@ -24,6 +24,24 @@ defmodule Alchemy.Artifact do
 
   def decode(_), do: {:error, :invalid_artifact}
 
+  def decode_original_envelope(input, kind, producer) do
+    with {:ok,
+          %{
+            "schema_version" => 1,
+            "kind" => ^kind,
+            "producer" => ^producer,
+            "artifact_id" => artifact,
+            "run_id" => run,
+            "payload" => payload
+          } = envelope}
+         when map_size(envelope) == 6 <- decode(input),
+         true <- valid_id?(artifact) and valid_id?(run) do
+      {:ok, artifact, payload}
+    else
+      _ -> {:error, :invalid_artifact}
+    end
+  end
+
   def decode_single_input_envelope(input, kind, producer) do
     with {:ok,
           %{

@@ -1,4 +1,4 @@
-use super::{AckcidentEnvelope, JsonObject, MAX_SAFE_INTEGER, decode_ackcident_envelope, valid_id};
+use super::{JsonObject, MAX_SAFE_INTEGER, OriginalEnvelope, decode_original_envelope, valid_id};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -18,8 +18,8 @@ struct Event {
 
 /// Validate a bounded v1 failure trace in its recorded order.
 pub fn check_failure_trace_envelope(bytes: &[u8]) -> Result<(), &'static str> {
-    let envelope: AckcidentEnvelope<JsonObject<Trace>> =
-        decode_ackcident_envelope(bytes, "failure_trace", "invalid_trace")?;
+    let envelope: OriginalEnvelope<JsonObject<Trace>> =
+        decode_original_envelope(bytes, "failure_trace", "ackcident", "invalid_trace")?;
     let JsonObject(trace) = envelope.payload;
     if !(1..=4096).contains(&trace.events.len()) {
         return Err("invalid_trace");

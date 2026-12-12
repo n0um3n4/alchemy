@@ -6,9 +6,11 @@ use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, marker::PhantomData};
 
+mod entropy;
 mod incident_report;
 mod trace;
 mod verdict;
+pub use entropy::{check_git_diff_envelope, check_impact_report_envelope};
 pub use incident_report::check_incident_report_envelope;
 pub use trace::check_failure_trace_envelope;
 pub use verdict::check_verdict_envelope;
@@ -46,7 +48,7 @@ where
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AckcidentEnvelope<T> {
+struct OriginalEnvelope<T> {
     schema_version: u32,
     kind: String,
     artifact_id: String,
@@ -92,19 +94,20 @@ fn decode_single_input_envelope<'de, T: Deserialize<'de>>(
     Ok(envelope)
 }
 
-fn decode_ackcident_envelope<'de, T: Deserialize<'de>>(
+fn decode_original_envelope<'de, T: Deserialize<'de>>(
     bytes: &'de [u8],
     kind: &str,
+    producer: &str,
     invalid: &'static str,
-) -> Result<AckcidentEnvelope<T>, &'static str> {
+) -> Result<OriginalEnvelope<T>, &'static str> {
     if bytes.len() > MAX_BYTES {
         return Err("too_large");
     }
-    let JsonObject(envelope): JsonObject<AckcidentEnvelope<T>> =
+    let JsonObject(envelope): JsonObject<OriginalEnvelope<T>> =
         serde_json::from_slice(bytes).map_err(|_| invalid)?;
     if envelope.schema_version != 1
         || envelope.kind != kind
-        || envelope.producer != "ackcident"
+        || envelope.producer != producer
         || !valid_id(&envelope.artifact_id)
         || !valid_id(&envelope.run_id)
     {
@@ -115,8 +118,8 @@ fn decode_ackcident_envelope<'de, T: Deserialize<'de>>(
 
 /// Check a v1 history envelope and its exact JSON payload.
 pub fn check_history_envelope(bytes: &[u8]) -> Result<(String, Verdict), &'static str> {
-    let envelope: AckcidentEnvelope<&RawValue> =
-        decode_ackcident_envelope(bytes, "history", "invalid_history_envelope")?;
+    let envelope: OriginalEnvelope<&RawValue> =
+        decode_original_envelope(bytes, "history", "ackcident", "invalid_history_envelope")?;
     let verdict = check(envelope.payload.get().as_bytes())?;
     Ok((envelope.artifact_id, verdict))
 }
@@ -145,7 +148,7 @@ struct Operation {
     result: serde_json::Value,
 }
 
-// Both JSON spellings of integer zero have the same history semantics.
+// Both JSON spellings of integer zero have the same value in this profile.
 fn normalize_integer_zero<'de, D, T>(decoder: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
