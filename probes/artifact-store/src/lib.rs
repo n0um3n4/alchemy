@@ -6,7 +6,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, ops::Range, path::Path};
 
 mod capability;
+mod investigation;
 pub use capability::{AuthorizedCheck, CapabilityPolicy};
+pub use investigation::{InvestigationLease, StoredAgentRun};
 
 const RETENTION_SECONDS: i64 = 24 * 60 * 60;
 const DERIVED_RETENTION_SECONDS: i64 = 7 * RETENTION_SECONDS;
@@ -75,6 +77,13 @@ pub struct ScenarioMap<'a> {
 pub struct StoredImpactReport {
     pub bytes: Vec<u8>,
     pub scenario_map_revision: Option<String>,
+}
+
+struct DerivedRecord {
+    bytes: Vec<u8>,
+    source_id: String,
+    scenario_map_revision: Option<String>,
+    reader_generation: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,7 +161,13 @@ impl ReadLease<'_> {
             return Err(StoreError::Unavailable);
         }
         self.store
-            .read_authorized(self.kind, self.scope, self.id, now, Some(self.generation))
+            .read_authorized(
+                self.kind.tables(),
+                self.scope,
+                self.id,
+                now,
+                Some(self.generation),
+            )
             .map(|(bytes, _)| bytes)
     }
 
@@ -394,6 +409,22 @@ impl Store {
                 generation INTEGER NOT NULL CHECK (generation > 0),
                 expires_at INTEGER,
                 PRIMARY KEY (workspace, artifact_id, reader)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS agent_runs (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                digest BLOB NOT NULL CHECK (length(digest) = 32),
+                bytes BLOB CHECK (length(bytes) BETWEEN 1 AND 1048576),
+                trace_id TEXT NOT NULL,
+                trace_generation INTEGER NOT NULL CHECK (trace_generation > 0),
+                report_id TEXT NOT NULL,
+                report_generation INTEGER NOT NULL CHECK (report_generation > 0),
+                adapter_revision TEXT NOT NULL CHECK (length(adapter_revision) BETWEEN 1 AND 64),
+                PRIMARY KEY (workspace, artifact_id),
+                FOREIGN KEY (workspace, trace_id) REFERENCES failure_traces (workspace, artifact_id),
+                FOREIGN KEY (workspace, report_id) REFERENCES incident_reports (workspace, artifact_id)
              ) STRICT;",
         )?;
         Ok(Self {
@@ -490,7 +521,8 @@ impl Store {
                UNION ALL SELECT 1 FROM failure_traces WHERE workspace = ?1 AND artifact_id = ?2
                UNION ALL SELECT 1 FROM incident_reports WHERE workspace = ?1 AND artifact_id = ?2
                UNION ALL SELECT 1 FROM git_diffs WHERE workspace = ?1 AND artifact_id = ?2
-               UNION ALL SELECT 1 FROM impact_reports WHERE workspace = ?1 AND artifact_id = ?2)",
+               UNION ALL SELECT 1 FROM impact_reports WHERE workspace = ?1 AND artifact_id = ?2
+               UNION ALL SELECT 1 FROM agent_runs WHERE workspace = ?1 AND artifact_id = ?2)",
             params![scope.workspace, id],
             |row| row.get(0),
         )?;
@@ -506,6 +538,7 @@ impl Store {
                  UNION ALL SELECT bytes FROM incident_reports WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM git_diffs WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM impact_reports WHERE workspace = ?1
+                 UNION ALL SELECT bytes FROM agent_runs WHERE workspace = ?1
              )",
             [&scope.workspace],
             |row| row.get(0),
@@ -520,13 +553,13 @@ impl Store {
     /// Resolve the verdict and its input against a single database snapshot.
     pub fn read_verdict(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
         self.read_derived(DerivedKind::Verdict, scope, id, now)
-            .map(|(bytes, _)| bytes)
+            .map(|record| record.bytes)
     }
 
     /// Resolve the report and its source trace against a single database snapshot.
     pub fn read_incident_report(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
         self.read_derived(DerivedKind::IncidentReport, scope, id, now)
-            .map(|(bytes, _)| bytes)
+            .map(|record| record.bytes)
     }
 
     /// Load the report and its map revision while rechecking the original diff grant.
@@ -536,11 +569,10 @@ impl Store {
         id: &str,
         now: i64,
     ) -> Result<StoredImpactReport> {
-        let (bytes, scenario_map_revision) =
-            self.read_derived(DerivedKind::ImpactReport, scope, id, now)?;
+        let record = self.read_derived(DerivedKind::ImpactReport, scope, id, now)?;
         Ok(StoredImpactReport {
-            bytes,
-            scenario_map_revision,
+            bytes: record.bytes,
+            scenario_map_revision: record.scenario_map_revision,
         })
     }
 
@@ -550,44 +582,53 @@ impl Store {
         scope: &Scope,
         id: &str,
         now: i64,
-    ) -> Result<(Vec<u8>, Option<String>)> {
-        if !valid_id(id) {
-            return Err(StoreError::Unavailable);
-        }
+    ) -> Result<DerivedRecord> {
         let tx = self.conn.unchecked_transaction()?;
+        let record = self.read_derived_in_snapshot(&tx, kind, scope, id, now, None)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    fn read_derived_in_snapshot(
+        &self,
+        tx: &Transaction<'_>,
+        kind: DerivedKind,
+        scope: &Scope,
+        id: &str,
+        now: i64,
+        expected_generation: Option<i64>,
+    ) -> Result<DerivedRecord> {
         let (table, source_id, source_generation) = kind.columns();
+        let (bytes, reader_generation) = self.read_authorized(
+            (table, DERIVED_READ_GRANTS),
+            scope,
+            id,
+            now,
+            expected_generation,
+        )?;
         let revision_column = match kind {
-            DerivedKind::ImpactReport => "a.scenario_map_revision",
+            DerivedKind::ImpactReport => "scenario_map_revision",
             _ => "NULL",
         };
-        let (bytes, digest, source_ref, generation, revision): (
-            Vec<u8>,
-            Vec<u8>,
-            String,
-            i64,
-            Option<String>,
-        ) = tx
+        let (source_ref, generation, revision): (String, i64, Option<String>) = tx
             .query_row(
                 &format!(
-                    "SELECT a.bytes, a.digest, a.{source_id}, a.{source_generation}, {revision_column}
-                     FROM {table} AS a LEFT JOIN {DERIVED_READ_GRANTS} AS g
-                       ON g.workspace = a.workspace AND g.artifact_id = a.artifact_id AND g.reader = ?3
-                     WHERE a.workspace = ?1 AND a.artifact_id = ?2 AND a.owner = ?5 AND a.expires_at > ?4
-                       AND (a.owner = ?3 OR g.expires_at > ?4)
-                       AND length(a.bytes) BETWEEN 1 AND 1048576"
+                    "SELECT {source_id}, {source_generation}, {revision_column} FROM {table}
+                     WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3"
                 ),
-                params![scope.workspace, id, scope.owner, now, kind.producer()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                params![scope.workspace, id, kind.producer()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
             .ok_or(StoreError::Unavailable)?;
-        let computed: [u8; 32] = Sha256::digest(&bytes).into();
-        if computed.as_slice() != digest {
-            return Err(StoreError::Unavailable);
-        }
         let producer = Scope::new(&scope.workspace, kind.producer())?;
-        let (source, _) =
-            self.read_authorized(kind.source(), &producer, &source_ref, now, Some(generation))?;
+        let (source, _) = self.read_authorized(
+            kind.source().tables(),
+            &producer,
+            &source_ref,
+            now,
+            Some(generation),
+        )?;
         let (artifact_id, source_id) = match kind {
             DerivedKind::Verdict => alchemy_contracts::check_verdict_envelope(&bytes),
             DerivedKind::IncidentReport => {
@@ -608,23 +649,27 @@ impl Store {
         if artifact_id != id || source_id != source_ref {
             return Err(StoreError::Unavailable);
         }
-        tx.commit()?;
-        Ok((bytes, revision))
+        Ok(DerivedRecord {
+            bytes,
+            source_id: source_ref,
+            scenario_map_revision: revision,
+            reader_generation,
+        })
     }
 
     /// An inaccessible, missing, expired, or corrupted history is unavailable.
     pub fn read_history(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
-        self.read_authorized(SourceKind::History, scope, id, now, None)
+        self.read_authorized(SourceKind::History.tables(), scope, id, now, None)
             .map(|(bytes, _)| bytes)
     }
 
     pub fn read_trace(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
-        self.read_authorized(SourceKind::FailureTrace, scope, id, now, None)
+        self.read_authorized(SourceKind::FailureTrace.tables(), scope, id, now, None)
             .map(|(bytes, _)| bytes)
     }
 
     pub fn read_git_diff(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
-        self.read_authorized(SourceKind::GitDiff, scope, id, now, None)
+        self.read_authorized(SourceKind::GitDiff.tables(), scope, id, now, None)
             .map(|(bytes, _)| bytes)
     }
 
@@ -665,7 +710,7 @@ impl Store {
         let expires_at = now
             .checked_add(LEASE_SECONDS)
             .ok_or(StoreError::Unavailable)?;
-        let (_, generation) = self.read_authorized(kind, scope, id, now, None)?;
+        let (_, generation) = self.read_authorized(kind.tables(), scope, id, now, None)?;
         Ok(ReadLease {
             store: self,
             scope,
@@ -838,7 +883,7 @@ impl Store {
 
     fn read_authorized(
         &self,
-        kind: SourceKind,
+        (table, grants): (&'static str, &'static str),
         scope: &Scope,
         id: &str,
         now: i64,
@@ -847,7 +892,6 @@ impl Store {
         if !valid_id(id) {
             return Err(StoreError::Unavailable);
         }
-        let (table, grants) = kind.tables();
         let (bytes, stored_digest, generation): (Vec<u8>, Vec<u8>, i64) = self
             .conn
             .query_row(
@@ -887,6 +931,7 @@ impl Store {
             "incident_reports",
             "git_diffs",
             "impact_reports",
+            "agent_runs",
         ] {
             let remaining = SWEEP_LIMIT
                 .saturating_sub(u32::try_from(released).map_err(|_| StoreError::Storage)?);

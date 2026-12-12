@@ -18,6 +18,8 @@ The Entropy principal can publish a v1 impact report with a current lease for th
 
 Paradox, Blackbox and Entropy can grant another principal in the same workspace access to a single derived artifact. Each read checks the consumer's grant and the original producer's grant on the source in one database snapshot. A report grant conveys the report bytes. Reading the underlying evidence requires its own authorization.
 
+Synapse can lease a failure trace and the Blackbox report that cites it after an explicit grant for each artifact. The lease holds the adapter revision supplied by the trusted host. The store records the exact v1 successful run bytes, both grant generations and the adapter revision in one transaction. A run read rechecks both Synapse grants and the report producer's source grant. Synapse can share that run record with a host while trace and report access retain their own grants.
+
 Run `cargo test --locked -p alchemy-artifact-store-probe` for isolated database checks covering reopen, wrong scope, wrong producer, duplicate ID, expiry, digest mismatch, quota and interrupted publication. [SQLite transaction APIs in rusqlite](https://docs.rs/rusqlite/0.44.0/rusqlite/struct.Connection.html#method.transaction_with_behavior)
 
-M1.2 remains open for storage design review, Synapse run lineage, and limits for grant metadata, tombstones and on-disk usage. The probe uses an operator-provisioned private directory and handles synthetic data only.
+M1.2 remains open for storage design review and limits for grant metadata, tombstones and on-disk usage. The embedded probe covers all seven artifact kinds in the synthetic duplication profile. It uses an operator-provisioned private directory.
