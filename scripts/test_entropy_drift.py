@@ -4,10 +4,9 @@ import asyncio
 from hashlib import sha256
 import json
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
 
-from test_entropy import (LEGACY, MODERN, TOOLS, call, check_tool_failure,
+from test_entropy import (LEGACY, MODERN, ROOT, TOOLS, call, check_tool_failure,
                           cli, initialize_tools, start_probe)
 
 
@@ -96,8 +95,7 @@ async def exercise(executable, cwd, state, sources, snapshots, version):
 
 
 async def main():
-    metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
-    executable = Path(metadata["target_directory"]) / "release/entropy"
+    executable = ROOT / "target/release/entropy"
     with TemporaryDirectory(prefix="alchemy-entropy-drift-") as directory:
         cwd = Path(directory).resolve()
         state = cwd / "state"

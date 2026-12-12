@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from test_entropy import LEGACY, MODERN, TOOLS, call, cli, initialize_tools, start_probe
+from test_entropy import LEGACY, MODERN, ROOT, TOOLS, call, cli, initialize_tools, start_probe
 
 
 def touch(module):
@@ -52,8 +52,7 @@ async def exercise(executable, cwd, state, version):
 
 
 async def main():
-    metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
-    executable = Path(metadata["target_directory"]) / "release/entropy"
+    executable = ROOT / "target/release/entropy"
     with TemporaryDirectory(prefix="alchemy-entropy-coupling-") as directory:
         cwd = Path(directory).resolve()
         state = cwd / "state"
