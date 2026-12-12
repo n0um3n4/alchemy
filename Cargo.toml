@@ -6,6 +6,7 @@ members = [
     "probes/artifact-store",
     "probes/request-ledger",
     "servers/ackcident",
+    "servers/entropy",
     "servers/paradox",
 ]
 resolver = "3"

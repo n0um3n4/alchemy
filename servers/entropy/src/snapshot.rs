@@ -1,0 +1,198 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Read,
+    path::Path,
+};
+
+use crate::{digest, graph::Edge, parser};
+use alchemy_contracts::tool_failure::FailureCode;
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, open, openat, statat};
+use serde::{Deserialize, Serialize};
+
+const MAX_OBJECTS: usize = 512;
+const MAX_FILE: usize = 64 * 1024;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
+const SKIPPED_DIRECTORIES: &[&str] = &[".git", "target", "_build", "deps", "vendor"];
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Source {
+    pub signature: String,
+    pub module: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unresolved {
+    pub source_id: String,
+    pub line: usize,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub index_id: String,
+    pub sources: BTreeMap<String, Source>,
+    pub edges: Vec<Edge>,
+    pub unresolved: Vec<Unresolved>,
+    pub exclusions: BTreeMap<String, usize>,
+}
+
+impl Snapshot {
+    pub fn coverage(&self) -> &'static str {
+        if self.unresolved.is_empty() && self.exclusions.is_empty() {
+            "complete"
+        } else {
+            "partial"
+        }
+    }
+}
+
+pub fn read(root: &Path, id: &str) -> Result<Snapshot, FailureCode> {
+    let root = open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| FailureCode::UnavailableReference)?;
+    let mut directories = vec![(String::new(), root, 0)];
+    let mut objects = 0;
+    let mut bytes_read = 0;
+    let mut snapshot = Snapshot {
+        index_id: id.into(),
+        sources: BTreeMap::new(),
+        edges: Vec::new(),
+        unresolved: Vec::new(),
+        exclusions: BTreeMap::new(),
+    };
+    let mut references = Vec::new();
+    while let Some((prefix, directory, depth)) = directories.pop() {
+        if depth >= 32 {
+            return Err(FailureCode::InvalidInput);
+        }
+        let entries = Dir::read_from(&directory).map_err(|_| FailureCode::InvalidInput)?;
+        for entry in entries {
+            let entry = entry.map_err(|_| FailureCode::InvalidInput)?;
+            if matches!(entry.file_name().to_bytes(), b"." | b"..") {
+                continue;
+            }
+            objects += 1;
+            if objects > MAX_OBJECTS {
+                return Err(FailureCode::InvalidInput);
+            }
+            let Ok(name) = entry.file_name().to_str() else {
+                skip(&mut snapshot, "unrecognized_path");
+                continue;
+            };
+            if !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+            {
+                skip(&mut snapshot, "unrecognized_path");
+                continue;
+            }
+            let relative = format!("{prefix}{name}");
+            let metadata = statat(&directory, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|_| FailureCode::InvalidInput)?;
+            match FileType::from_raw_mode(metadata.st_mode) {
+                FileType::Symlink => skip(&mut snapshot, "symlink"),
+                FileType::Directory if SKIPPED_DIRECTORIES.contains(&name) => {
+                    skip(&mut snapshot, "excluded")
+                }
+                FileType::Directory => {
+                    let child = openat(
+                        &directory,
+                        entry.file_name(),
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                        Mode::empty(),
+                    )
+                    .map_err(|_| FailureCode::InvalidInput)?;
+                    directories.push((format!("{relative}/"), child, depth + 1));
+                }
+                FileType::RegularFile => {
+                    let Some(language) = parser::LanguageKind::select(&relative) else {
+                        skip(&mut snapshot, "excluded");
+                        continue;
+                    };
+                    let file = openat(
+                        &directory,
+                        entry.file_name(),
+                        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                        Mode::empty(),
+                    )
+                    .map_err(|_| FailureCode::InvalidInput)?;
+                    let opened = fstat(&file).map_err(|_| FailureCode::InvalidInput)?;
+                    if FileType::from_raw_mode(opened.st_mode) != FileType::RegularFile {
+                        skip(&mut snapshot, "non_regular");
+                        continue;
+                    }
+                    if opened.st_size > MAX_FILE as i64 {
+                        skip(&mut snapshot, "oversize");
+                        continue;
+                    }
+                    let mut bytes = Vec::new();
+                    File::from(file)
+                        .take(MAX_FILE as u64 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|_| FailureCode::InvalidInput)?;
+                    bytes_read += bytes.len();
+                    if bytes_read > MAX_BYTES {
+                        return Err(FailureCode::InvalidInput);
+                    }
+                    if bytes.len() > MAX_FILE {
+                        skip(&mut snapshot, "oversize");
+                        continue;
+                    }
+                    let Ok(text) = std::str::from_utf8(&bytes) else {
+                        skip(&mut snapshot, "non_utf8");
+                        continue;
+                    };
+                    let signature = digest(&bytes);
+                    if let Some((module, found)) =
+                        parser::parse(language, &relative, text, &signature)?
+                    {
+                        snapshot
+                            .sources
+                            .insert(relative, Source { signature, module });
+                        references.extend(found);
+                    } else {
+                        skip(&mut snapshot, "syntax");
+                    }
+                }
+                _ => skip(&mut snapshot, "non_regular"),
+            }
+        }
+    }
+    let mut modules = BTreeSet::new();
+    if !snapshot
+        .sources
+        .values()
+        .all(|source| modules.insert(source.module.clone()))
+    {
+        return Err(FailureCode::InvalidInput);
+    }
+    for reference in references {
+        if let Some(target) = reference.to.filter(|target| modules.contains(target)) {
+            snapshot.edges.push(Edge {
+                from: reference.from,
+                to: target,
+                kind: reference.kind,
+                source_id: reference.source_id,
+                start_line: reference.line,
+                end_line: reference.end_line,
+            });
+        } else {
+            snapshot.unresolved.push(Unresolved {
+                source_id: reference.source_id,
+                line: reference.line,
+                reason: reference.reason.into(),
+            });
+        }
+    }
+    snapshot.edges.sort();
+    snapshot.unresolved.sort();
+    Ok(snapshot)
+}
+
+fn skip(snapshot: &mut Snapshot, reason: &str) {
+    *snapshot.exclusions.entry(reason.into()).or_default() += 1;
+}
