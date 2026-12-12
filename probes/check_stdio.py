@@ -2,10 +2,12 @@
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager, closing
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import sqlite3
 from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
@@ -13,16 +15,27 @@ from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE_CONTRACT = (ROOT / "contracts/v1/probe-tool.json").read_bytes()
-PROBE_TOOL = json.loads(PROBE_CONTRACT)
+RESERVATION_CONTRACT = (ROOT / "contracts/v1/reservation-probe.json").read_bytes()
 INPUT_CONTRACT = (ROOT / "contracts/v1/tool-inputs.json").read_bytes()
 INPUTS = json.loads(INPUT_CONTRACT)
 RESULT_CONTRACT = (ROOT / "contracts/v1/tool-results.json").read_bytes()
 RESULTS = json.loads(RESULT_CONTRACT)
-PROBE_TOOL["outputSchema"] = {
-    "type": "object",
-    "$defs": {"id": INPUTS["$defs"]["id"]},
-    "oneOf": [PROBE_TOOL["outputSchema"], RESULTS["error"]],
-}
+ERROR_DEFS = {"id": INPUTS["$defs"]["id"]}
+ERROR_VALIDATOR = Draft202012Validator({**RESULTS["error"], "$defs": ERROR_DEFS})
+
+
+def advertised_tool(contract):
+    tool = json.loads(contract)
+    tool["outputSchema"] = {
+        "type": "object",
+        "$defs": ERROR_DEFS,
+        "oneOf": [tool["outputSchema"], RESULTS["error"]],
+    }
+    return tool
+
+
+PROBE_TOOL = advertised_tool(PROBE_CONTRACT)
+RESERVATION_TOOL = advertised_tool(RESERVATION_CONTRACT)
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 PROTOCOL = "io.modelcontextprotocol/protocolVersion"
@@ -73,6 +86,14 @@ class Wire:
         assert response["id"] == request_id, response
         return response
 
+    async def discard_reply(self):
+        line = await asyncio.wait_for(self.process.stdout.readline(), TIMEOUT)
+        assert line.endswith(b"\n"), "EOF before the reply could be discarded"
+        self.events.append({
+            "stream": "stdout", "bytes": len(line), "sha256": sha256(line).hexdigest(),
+            "discarded": True,
+        })
+
     async def diagnostic(self):
         line = await asyncio.wait_for(self.process.stderr.readline(), TIMEOUT)
         assert line.endswith(b"\n") and len(line) < 256, line
@@ -97,7 +118,7 @@ async def check_tool_failure(wire, response, code, retry):
     result = response["result"]
     assert result["isError"] is True, response
     body = result["structuredContent"]
-    Draft202012Validator(PROBE_TOOL["outputSchema"]).validate(body)
+    ERROR_VALIDATOR.validate(body)
     assert body["code"] == code and body["retry"] == retry, body
     assert re.fullmatch(r"[0-9a-f]{32}", body["correlation_id"]), body
     assert json.loads(result["content"][0]["text"]) == body, result
@@ -135,33 +156,47 @@ async def exercise_duplicate_key(wire, call):
     assert valid["result"]["structuredContent"]["id"] == "test_order-1", valid
 
 
-async def exercise(label, command, cwd, version):
+@asynccontextmanager
+async def start_probe(command, cwd):
     process = await asyncio.create_subprocess_exec(
         *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
-    wire = Wire(process)
     try:
-        if version == MODERN:
-            meta = {"_meta": {PROTOCOL: MODERN, CAPABILITIES: {}}}
-            discovery = await wire.request(1, "server/discover", meta)
-            assert MODERN in discovery["result"]["supportedVersions"], discovery
-            unsupported = {"_meta": {PROTOCOL: "2099-01-01", CAPABILITIES: {}}}
-            assert "error" in await wire.request(2, "tools/list", unsupported)
-        else:
-            meta = {}
-            initialization = await wire.request(1, "initialize", {
-                "protocolVersion": LEGACY, "capabilities": {},
-                "clientInfo": {"name": "alchemy-wire-check", "version": "1"},
-            })
-            assert initialization["result"]["protocolVersion"] == LEGACY, initialization
-            await wire.send({"method": "notifications/initialized"})
+        yield Wire(process)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
-        listing = await wire.request(3, "tools/list", meta)
-        tools = listing["result"]["tools"]
-        assert len(tools) == 1, listing
-        advertised = {key: tools[0].get(key) for key in PROBE_TOOL}
-        assert advertised == PROBE_TOOL, listing
+
+async def initialize_tool(wire, version, tool):
+    if version == MODERN:
+        meta = {"_meta": {PROTOCOL: MODERN, CAPABILITIES: {}}}
+        discovery = await wire.request(1, "server/discover", meta)
+        assert MODERN in discovery["result"]["supportedVersions"], discovery
+        unsupported = {"_meta": {PROTOCOL: "2099-01-01", CAPABILITIES: {}}}
+        assert "error" in await wire.request(2, "tools/list", unsupported)
+    else:
+        meta = {}
+        initialization = await wire.request(1, "initialize", {
+            "protocolVersion": LEGACY, "capabilities": {},
+            "clientInfo": {"name": "alchemy-wire-check", "version": "1"},
+        })
+        assert initialization["result"]["protocolVersion"] == LEGACY, initialization
+        await wire.send({"method": "notifications/initialized"})
+
+    listing = await wire.request(3, "tools/list", meta)
+    tools = listing["result"]["tools"]
+    assert len(tools) == 1, listing
+    advertised = {key: tools[0].get(key) for key in tool}
+    assert advertised == tool, listing
+    return meta
+
+
+async def exercise(label, command, cwd, version):
+    async with start_probe(command, cwd) as wire:
+        meta = await initialize_tool(wire, version, PROBE_TOOL)
 
         call = {**meta, "name": PROBE_TOOL["name"], "arguments": {"id": "test_order-1"}}
         Draft202012Validator(PROBE_TOOL["inputSchema"]).validate(call["arguments"])
@@ -207,41 +242,105 @@ async def exercise(label, command, cwd, version):
             tail = tail.ljust(MAX_FRAME, b" ")
         await wire.write(tail)
         remaining, stderr = await wire.finish()
-        assert process.returncode == 0, (label, version, process.returncode, stderr)
+        assert wire.process.returncode == 0, (label, version, wire.process.returncode, stderr)
         assert not remaining and not stderr, (remaining, stderr)
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
     print(f"{label} {version}: lifecycle, calls, redacted errors, cancellation and partial EOF passed")
-    return {"server": label, "protocol_version": version, "exit_code": process.returncode, "events": wire.events}
+    return {"server": label, "protocol_version": version, "exit_code": wire.process.returncode, "events": wire.events}
 
 
 async def exercise_frame_limit(label, command, cwd, delimiter):
-    process = await asyncio.create_subprocess_exec(
-        *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )
-    wire = Wire(process)
-    try:
+    async with start_probe(command, cwd) as wire:
         stdout, stderr = await wire.finish(b"x" * (MAX_FRAME + 1) + delimiter)
-        assert (process.returncode, stderr) == (1, b"probe_invalid_frame\n"), stderr
+        assert (wire.process.returncode, stderr) == (1, b"probe_invalid_frame\n"), stderr
         assert stdout == b"", stdout
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
     ending = "at newline" if delimiter else "at EOF"
     print(f"{label}: rejected an oversized frame {ending} with a bounded diagnostic")
     return {
         "server": label, "case": "oversized_frame", "newline": bool(delimiter),
-        "exit_code": process.returncode, "events": wire.events,
+        "exit_code": wire.process.returncode, "events": wire.events,
+    }
+
+
+def reservation_snapshot(path):
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as ledger:
+        effects, effect_id, units, requests = ledger.execute(
+            "SELECT COUNT(*), MIN(id), MIN(units), (SELECT COUNT(*) FROM reservation_requests) "
+            "FROM reservation_effects"
+        ).fetchone()
+    return {"effects": effects, "effect_id": str(effect_id), "units": units, "requests": requests}
+
+
+async def exercise_reservation_recovery(command, version):
+    with TemporaryDirectory(prefix="alchemy-reservation-probe-") as directory:
+        cwd = Path(directory).resolve()
+        database = cwd / "ledger.sqlite"
+        command = [*command, "--reservation-ledger", database.name]
+        arguments = {"request_key": "test_reserve_1", "order_id": "test_order_1", "units": 2}
+        tool = RESERVATION_TOOL["name"]
+        Draft202012Validator(RESERVATION_TOOL["inputSchema"]).validate(arguments)
+
+        async with start_probe(command, cwd) as first:
+            meta = await initialize_tool(first, version, RESERVATION_TOOL)
+            await first.send({"id": 4, "method": "tools/call", "params": {
+                **meta, "name": tool, "arguments": arguments,
+            }})
+            # The transport drains the frame without handing a result to the client.
+            await first.discard_reply()
+            assert await first.finish() == (b"", b"")
+            assert first.process.returncode == 0
+
+        committed = reservation_snapshot(database)
+        assert committed["effects"] == committed["requests"] == 1, committed
+        assert committed["units"] == 2, committed
+
+        async with start_probe(command, cwd) as retry:
+            meta = await initialize_tool(retry, version, RESERVATION_TOOL)
+            replay = {**meta, "name": tool, "arguments": {
+                "order_id": arguments["order_id"], "units": 2.0, "request_key": arguments["request_key"],
+            }}
+            result = (await retry.request(4, "tools/call", replay))["result"]
+            assert result["isError"] is False, result
+            body = result["structuredContent"]
+            assert body == {"effect_id": committed["effect_id"], "replayed": True}, result
+            Draft202012Validator(RESERVATION_TOOL["outputSchema"]).validate(body)
+            assert json.loads(result["content"][0]["text"]) == body
+
+            marker = "synthetic_conflicting_order"
+            changed = {**replay, "arguments": {**arguments, "order_id": marker}}
+            response = await retry.request(5, "tools/call", changed)
+            assert marker not in json.dumps(response)
+            await check_tool_failure(retry, response, "conflict", "reconcile")
+
+            extra_path = database.with_name("client-selected.sqlite")
+            invalid = {**replay, "arguments": {**arguments, "database_path": extra_path.name}}
+            response = await retry.request(6, "tools/call", invalid)
+            await check_tool_failure(retry, response, "invalid_input", "correct_request")
+            assert not extra_path.exists()
+            fractional = {**replay, "arguments": {**arguments, "units": 2.5}}
+            response = await retry.request(7, "tools/call", fractional)
+            await check_tool_failure(retry, response, "invalid_input", "correct_request")
+
+            fresh = {**replay, "arguments": {**arguments, "request_key": "test_reserve_2"}}
+            response = await retry.request(8, "tools/call", fresh)
+            await check_tool_failure(retry, response, "busy", "backoff")
+            assert await retry.finish() == (b"", b"")
+            assert retry.process.returncode == 0
+        assert reservation_snapshot(database) == committed
+
+    print(f"Rust {version}: discarded reply, replay, conflict and one durable reservation passed")
+    return {
+        "server": "Rust", "protocol_version": version, "case": "reservation_recovery",
+        "connections": [
+            {"events": wire.events, "exit_code": wire.process.returncode} for wire in (first, retry)
+        ],
+        "ledger_snapshot": committed,
     }
 
 
 async def main():
+    rust = [str(ROOT / "target/debug/alchemy-stdio-probe")]
     servers = (
-        ("Rust", [str(ROOT / "target/debug/alchemy-stdio-probe")], ROOT),
+        ("Rust", rust, ROOT),
         ("Elixir", ["elixir", "--erl", "-noinput", "-S", "mix", "run", "--no-compile", "stdio.exs"],
          ROOT / "probes/elixir"),
     )
@@ -251,6 +350,8 @@ async def main():
             cases.append(await exercise(label, command, cwd, version))
         for delimiter in (b"\n", b""):
             cases.append(await exercise_frame_limit(label, command, cwd, delimiter))
+    for version in (MODERN, LEGACY):
+        cases.append(await exercise_reservation_recovery(rust, version))
     return cases
 
 
@@ -259,6 +360,7 @@ def export_transcript(path, cases):
         "transcript_version": 1,
         "client": "python-wire-check",
         "contract_sha256": sha256(PROBE_CONTRACT).hexdigest(),
+        "reservation_contract_sha256": sha256(RESERVATION_CONTRACT).hexdigest(),
         "input_contract_sha256": sha256(INPUT_CONTRACT).hexdigest(),
         "result_contract_sha256": sha256(RESULT_CONTRACT).hexdigest(),
         "cases": cases,

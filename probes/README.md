@@ -1,6 +1,6 @@
 # M1.1 stdio probes
 
-These test-only subprocesses expose one tool, `alchemy_probe`. It accepts an object with one ASCII synthetic ID of 1–64 characters and returns that ID and the fixed revision `probe_v1`. The probes have no artifact store, adapters, or persistent state.
+The default test-only subprocesses expose `alchemy_probe`. It accepts an object with one ASCII synthetic ID of 1–64 characters and returns that ID and the fixed revision `probe_v1`. The default mode keeps only session state in memory.
 
 ## Run the checks
 
@@ -25,6 +25,10 @@ Both probes reject duplicate JSON object keys before SDK validation and close th
 
 Both probes discard a final unframed fragment of up to 1 MiB and exit cleanly on EOF. The harness sends a complete synthetic call without its newline after a valid session and checks for a quiet exit. It also checks oversized input with and without a trailing newline. [MCP 2025-11-25 stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio) · [MCP 2026-07-28 stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) · [OTP line-mode port](https://www.erlang.org/docs/27/apps/erts/erlang.html#open_port/2)
 
-Run `make probe-transcripts` to save the Python client's verified exchanges with both servers to `dist/probe-transcripts.json`. The report includes the probe, input and result contract digests, input chunks, output lines, stderr diagnostics, EOF and exit codes. Chunks above 4 KiB are recorded by byte count and SHA-256 digest. The capture uses the test-only synthetic inputs from the harness.
+Run `make probe-transcripts` to save the Python client's verified exchanges to `dist/probe-transcripts.json`. The report includes the probe, reservation, input and result contract digests, input chunks, output lines, stderr diagnostics, EOF and exit codes. Large chunks and discarded replies are recorded by byte count and SHA-256 digest. The reservation cases also record the committed effect and request counts. The capture uses the test-only synthetic inputs from the harness.
 
 M1.1 remains open for shared transport review. The [first sprint](../docs/engineering/first-sprint.md) requires M0 completion before merging M1 implementation.
+
+## M1.4 reservation replay
+
+The Rust launcher option `--reservation-ledger PATH` selects the local synthetic reservation profile. `make test-probe` runs it with a temporary SQLite file, discards the first reply and reconnects with both MCP revisions. The retry returns the original effect ID and changed input returns a redacted conflict. [Request recovery evidence](../docs/engineering/request-recovery.md)
