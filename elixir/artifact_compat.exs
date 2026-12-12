@@ -8,6 +8,7 @@ validate =
     ["incident_report"] -> &Alchemy.IncidentReport.validate_envelope/1
     ["git_diff"] -> &Alchemy.Entropy.validate_diff_envelope/1
     ["impact_report"] -> &Alchemy.Entropy.validate_impact_envelope/1
+    ["agent_run"] -> &Alchemy.AgentRun.validate_envelope/1
   end
 
 IO.stream(:stdio, :line)
