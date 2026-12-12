@@ -63,3 +63,11 @@ Call `entropy_coupling` with the opaque history ID and a module. Entropy exclude
 The `entropy_static_v2` policy starts at one per named function. For Rust it adds one for each `if`, `while`, `for`, match arm, match guard and short-circuit operator. Nested named Rust functions have their own counts. For Elixir it adds one for each `if`, `unless`, `for`, `with`, arrow clause, guard and short-circuit operator. Anonymous closure bodies and macro expansions are outside the named-function policy. Duplicate function keys are marked with a null count in `entropy inspect`.
 
 `entropy_drift` compares counts by the same language, qualified name and arity. It emits deltas for unambiguous matches and preserves ambiguous counts in the source snapshots. Run `make test-entropy` for the annotated Rust and Elixir cases in `dist/ent-2-branching.json`. Reimport immutable inputs to compare branch counts from an earlier extractor revision.
+
+## Incremental snapshots
+
+`entropy update-snapshot STATE WORKSPACE NEW SOURCE_DIR PRIOR [MAPPING_REVISION]` publishes a new generation and reports how many source files skipped parsing. `entropy snapshot STATE WORKSPACE ID SOURCE_DIR [MAPPING_REVISION]` builds a cold generation. Both commands default to mapping revision `default_v1`. Use a new mapping revision when the operator's source mapping changes. The mapping revision and the extractor revision identify which cached parses are eligible for reuse.
+
+The importer rereads and hashes bounded files, then reuses parsed structure where the path and digest match. It resolves edges against the current module set, including when an unchanged source references a deleted module. Cache data stays in the sealed workspace record. An earlier generation or an oversized cache triggers fresh parsing within the existing record limit.
+
+Publication takes an exclusive workspace lock. A concurrent writer receives a retryable busy code. Readers can continue to use sealed generations, and the next writer discards an interrupted staging file. Existing records remain readable without migration. Stop writers before rolling back the executable and retain the sealed generations. `make test-entropy` compares 100 synthetic commits and records the results in `dist/ent-2-incremental.json`.

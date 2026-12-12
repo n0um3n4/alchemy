@@ -37,8 +37,9 @@ Enter with ENT-1 complete. Deliver a beta for M3 with two independent sources of
 - [x] **ENT-2.3** As a maintainer, I can identify functions whose branching grew during a change.
   - **Acceptance** · Freeze an explicit per-language counting policy and fixtures for guards, match arms, nested functions and short-circuit operators. Show both counts for the same function key. Label ambiguous matches and suppress misleading deltas.
   - `make test-entropy` records both per-language counts, the stable function identifiers and suppressed ambiguous matches in `dist/ent-2-branching.json`.
-- [ ] **ENT-2.4** As a release engineer, I get the same result from a cold index and an incremental update.
+- [x] **ENT-2.4** As a release engineer, I get the same result from a cold index and an incremental update.
   - **Acceptance** · Compare normalized output after each of 100 synthetic commits. Include deleted modules, an alias change, a parser upgrade and a mapping change. Inject an interrupted write. The next run must either reuse a verified generation or rebuild it.
+  - `make test-entropy` compares both indexes at every synthetic commit, kills a staging writer, and verifies the sealed generation on retry. The report is `dist/ent-2-incremental.json`.
 
 ## ENT-3 Qualify the release candidate
 

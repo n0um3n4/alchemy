@@ -149,6 +149,7 @@ test-entropy: ## Verify source extraction, graph witnesses and the Entropy stdio
 	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy_drift.py
 	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy_coupling.py
 	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy_branching.py
+	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy_incremental.py
 
 build-synapse:
 	cd elixir/synapse && mix format --check-formatted && mix compile --warnings-as-errors && mix escript.build
