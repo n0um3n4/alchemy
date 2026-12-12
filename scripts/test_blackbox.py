@@ -19,7 +19,7 @@ from jsonschema import Draft202012Validator
 
 EXECUTABLE = ROOT / "elixir/blackbox/blackbox"
 TOOLS = {name: PRODUCT_TOOLS[name] for name in (
-    "blackbox_investigate", "blackbox_timeline", "blackbox_evidence",
+    "blackbox_investigate", "blackbox_timeline", "blackbox_evidence", "blackbox_compare",
 )}
 MARKERS = ("synthetic_body_marker", "synthetic_stack_marker",
            "synthetic_resource_marker", "synthetic_deployment_marker")

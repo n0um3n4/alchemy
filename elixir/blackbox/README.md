@@ -30,3 +30,9 @@ Use `blackbox import-queue STATE WORKSPACE SOURCE FILE` with a version 1 JSON ob
 Run `blackbox queue STATE WORKSPACE SOURCE QUEUE LAST_MINUTE` for six consecutive samples ending at the supplied minute. It reports backlog growth and retry bursts separately. Five positive depth changes totaling at least 50 jobs qualify as rising backlog. Retries must exceed 20% of at least 100 attempts to qualify as a burst. Gaps identify missing samples, counter resets or inconsistent totals. Resolve cited ordinals with `blackbox queue-evidence STATE WORKSPACE SOURCE SEQ`.
 
 `make test-blackbox-queue` verifies the boundaries and records the sanitized results in `dist/bbx-2-queue.json`. The queue snapshots use the existing private store and require no database migration.
+
+## Replaying sealed trace rules
+
+`blackbox import-trace STATE WORKSPACE FILE RULE WORKERS CHUNK_BYTES` pins the investigation revision. The default `duplicate_commit_v1` cites the first two distinct attempts. `duplicate_commit_latest_v2` cites the latest two distinct attempts. The importer bounds its parallel evaluation at four workers and reads input chunks of 64 to 16,384 bytes. `trace-manifest STATE WORKSPACE SOURCE` reports the source digest, record count, normalizer, rule revision and sequence coverage. `trace-findings STATE WORKSPACE SOURCE` reproduces the sealed findings.
+
+Call `blackbox_compare` with two owned report IDs to compare findings, rule revisions and coverage. Reports and their manifests remain bound to the retained source. The comparison returns up to 20 added and 20 removed findings with a truncation indicator. Reimport the same immutable trace into a separate workspace to reproduce an earlier rule. Older trace records retain the original default rule revision.

@@ -134,6 +134,10 @@ test-blackbox-deployment: build-blackbox ## Compare sealed deployment cohorts wi
 test-blackbox-queue: build-blackbox ## Separate backlog trends from retry bursts in sealed samples
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_queue.py
 
+.PHONY: test-blackbox-replay
+test-blackbox-replay: build-blackbox ## Replay sealed traces with different workers, chunks, and rule revisions
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_replay.py
+
 test-entropy: ## Verify source extraction, graph witnesses and the Entropy stdio server
 	cargo test --locked --release -p entropy
 	cargo build --locked --release -p entropy
