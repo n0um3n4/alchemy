@@ -9,6 +9,7 @@ use std::{fmt, marker::PhantomData};
 mod agent_run;
 mod entropy;
 mod incident_report;
+pub mod tool_failure;
 mod trace;
 mod verdict;
 pub use agent_run::check_agent_run_envelope;
