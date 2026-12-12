@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "status": "proposed",
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "ack_state": {"enum": ["admitted", "running", "reconciling", "completed", "failed", "cancelled"]},
+    "ack_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "state"],
+      "properties": {"run_id": {"$ref": "#/$defs/id"}, "state": {"$ref": "#/$defs/ack_state"}}
+    },
+    "ack_delivery_count": {"type": "integer", "minimum": 0, "maximum": 3},
+    "ack_reduction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trials", "budget_exhausted"],
+      "properties": {
+        "trials": {"type": "integer", "minimum": 0, "maximum": 8},
+        "budget_exhausted": {"type": "boolean"},
+        "best_run_id": {"$ref": "#/$defs/id"}
+      }
+    },
+    "paradox_verdict": {
+      "oneOf": [
+        {
+          "properties": {
+            "verdict": {"const": "satisfied"},
+            "reason": {"const": "no_duplicate"},
+            "witness_op_ids": {"maxItems": 0},
+            "model": {"const": "reservation_once_v1"}
+          }
+        },
+        {
+          "properties": {
+            "verdict": {"const": "violated"},
+            "reason": {"const": "duplicate_effect"},
+            "witness_op_ids": {"minItems": 2, "maxItems": 2},
+            "model": {"const": "reservation_once_v1"}
+          }
+        },
+        {
+          "properties": {
+            "verdict": {"const": "satisfied"},
+            "reason": {"const": "legal_order"},
+            "model": {"const": "register_v1"}
+          }
+        },
+        {
+          "properties": {
+            "verdict": {"const": "violated"},
+            "reason": {"const": "no_legal_order"},
+            "witness_op_ids": {"minItems": 1},
+            "model": {"const": "register_v1"}
+          }
+        },
+        {
+          "properties": {
+            "verdict": {"const": "inconclusive"},
+            "reason": {"enum": ["incomplete_history", "unknown_outcome", "budget_exhausted"]},
+            "witness_op_ids": {"maxItems": 0}
+          }
+        }
+      ]
+    },
+    "paradox_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expanded_states", "scratch_bytes", "elapsed_ms"],
+      "properties": {
+        "expanded_states": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "scratch_bytes": {"type": "integer", "minimum": 0, "maximum": 67108864},
+        "elapsed_ms": {"$ref": "#/$defs/count"}
+      }
+    }
+  },
+  "tools": {
+    "ackcident_list_scenarios": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scenarios"],
+      "properties": {
+        "scenarios": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["scenario", "revision", "variants", "max_attempts", "deadline_ms"],
+            "properties": {
+              "scenario": {"$ref": "#/$defs/id"},
+              "revision": {"$ref": "#/$defs/id"},
+              "variants": {
+                "type": "array",
+                "items": {"$ref": "#/$defs/variant"},
+                "minItems": 1,
+                "maxItems": 2,
+                "uniqueItems": true
+              },
+              "max_attempts": {"type": "integer", "minimum": 1, "maximum": 3},
+              "deadline_ms": {"type": "integer", "minimum": 1, "maximum": 30000}
+            }
+          },
+          "maxItems": 100
+        }
+      }
+    },
+    "ackcident_run": {"type": "object", "$ref": "#/$defs/ack_run"},
+    "ackcident_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "state"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/id"},
+        "state": {"$ref": "#/$defs/ack_state"},
+        "attempt_count": {"$ref": "#/$defs/ack_delivery_count"},
+        "history_id": {"$ref": "#/$defs/id"},
+        "trace_id": {"$ref": "#/$defs/id"},
+        "reduction": {"$ref": "#/$defs/ack_reduction"}
+      },
+      "if": {"required": ["attempt_count"], "properties": {"attempt_count": {"const": 0}}},
+      "then": {"not": {"required": ["history_id"]}},
+      "oneOf": [
+        {"required": ["attempt_count"], "not": {"required": ["reduction"]}},
+        {
+          "required": ["reduction"],
+          "not": {
+            "anyOf": [{"required": ["attempt_count"]}, {"required": ["history_id"]}, {"required": ["trace_id"]}]
+          }
+        }
+      ]
+    },
+    "ackcident_replay": {"type": "object", "$ref": "#/$defs/ack_run"},
+    "ackcident_cancel": {"type": "object", "$ref": "#/$defs/ack_run"},
+    "ackcident_minimize": {"type": "object", "$ref": "#/$defs/ack_run"},
+    "ackcident_export_regression": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scenario",
+        "scenario_revision",
+        "backend",
+        "seed",
+        "fixture_sha256",
+        "retained_steps",
+        "variant",
+        "expected_effects"
+      ],
+      "properties": {
+        "scenario": {"$ref": "#/$defs/id"},
+        "scenario_revision": {"$ref": "#/$defs/id"},
+        "backend": {"$ref": "#/$defs/id"},
+        "seed": {"$ref": "#/$defs/seed"},
+        "fixture_sha256": {"type": "string", "minLength": 64, "maxLength": 64, "not": {"pattern": "[^0-9a-f]"}},
+        "retained_steps": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "variant": {"const": "idempotent"},
+        "expected_effects": {"const": 1}
+      }
+    },
+    "paradox_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict_id", "model", "verdict", "reason"],
+      "properties": {
+        "verdict_id": {"$ref": "#/$defs/id"},
+        "model": {"enum": ["reservation_once_v1", "register_v1"]},
+        "verdict": {"enum": ["satisfied", "violated", "inconclusive"]},
+        "reason": {
+          "enum": [
+            "no_duplicate",
+            "duplicate_effect",
+            "legal_order",
+            "no_legal_order",
+            "incomplete_history",
+            "unknown_outcome",
+            "budget_exhausted"
+          ]
+        }
+      },
+      "$ref": "#/$defs/paradox_verdict"
+    },
+    "paradox_explain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verdict_id",
+        "model",
+        "verdict",
+        "reason",
+        "history_id",
+        "witness_op_ids",
+        "budget",
+        "verification"
+      ],
+      "properties": {
+        "verdict_id": {"$ref": "#/$defs/id"},
+        "model": {"enum": ["reservation_once_v1", "register_v1"]},
+        "verdict": {"enum": ["satisfied", "violated", "inconclusive"]},
+        "reason": {
+          "enum": [
+            "no_duplicate",
+            "duplicate_effect",
+            "legal_order",
+            "no_legal_order",
+            "incomplete_history",
+            "unknown_outcome",
+            "budget_exhausted"
+          ]
+        },
+        "history_id": {"$ref": "#/$defs/id"},
+        "witness_op_ids": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "maxItems": 24,
+          "uniqueItems": true
+        },
+        "budget": {"$ref": "#/$defs/paradox_budget"},
+        "verification": {"enum": ["count_committed_effects", "verify_register_history"]}
+      },
+      "$ref": "#/$defs/paradox_verdict",
+      "if": {"properties": {"model": {"const": "reservation_once_v1"}}},
+      "then": {"properties": {"verification": {"const": "count_committed_effects"}}},
+      "else": {"properties": {"verification": {"const": "verify_register_history"}}}
+    }
+  },
+  "error": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["code", "retry", "correlation_id"],
+    "properties": {
+      "code": {
+        "enum": [
+          "invalid_input",
+          "unsupported_schema",
+          "unavailable_reference",
+          "conflict",
+          "cancelled",
+          "deadline",
+          "busy",
+          "needs_review",
+          "internal"
+        ]
+      },
+      "retry": {"enum": ["correct_request", "resolve_reference", "reconcile", "backoff", "review", "none"]},
+      "correlation_id": {"$ref": "#/$defs/id"}
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "code": {"enum": ["invalid_input", "unsupported_schema"]},
+          "retry": {"const": "correct_request"}
+        }
+      },
+      {"properties": {"code": {"enum": ["unavailable_reference"]}, "retry": {"const": "resolve_reference"}}},
+      {"properties": {"code": {"enum": ["conflict", "cancelled", "deadline"]}, "retry": {"const": "reconcile"}}},
+      {"properties": {"code": {"enum": ["busy"]}, "retry": {"const": "backoff"}}},
+      {"properties": {"code": {"enum": ["needs_review"]}, "retry": {"const": "review"}}},
+      {"properties": {"code": {"enum": ["internal"]}, "retry": {"const": "none"}}}
+    ]
+  }
+}

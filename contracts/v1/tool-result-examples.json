@@ -1,0 +1,143 @@
+{
+  "tools": {
+    "ackcident_list_scenarios": [
+      {"scenarios": []},
+      {
+        "scenarios": [
+          {
+            "scenario": "worker_crash_after_commit",
+            "revision": "r1",
+            "variants": ["naive", "idempotent"],
+            "max_attempts": 3,
+            "deadline_ms": 30000
+          }
+        ]
+      }
+    ],
+    "ackcident_run": [
+      {"run_id": "run_1", "state": "admitted"},
+      {"run_id": "run_1", "state": "completed"}
+    ],
+    "ackcident_status": [
+      {
+        "run_id": "run_1",
+        "state": "completed",
+        "attempt_count": 2,
+        "history_id": "art_history",
+        "trace_id": "art_source"
+      },
+      {"run_id": "run_empty", "state": "failed", "attempt_count": 0},
+      {
+        "run_id": "run_reduce_1",
+        "state": "completed",
+        "reduction": {"trials": 8, "budget_exhausted": true, "best_run_id": "run_child_1"}
+      },
+      {"run_id": "run_reduce_2", "state": "admitted", "reduction": {"trials": 0, "budget_exhausted": false}}
+    ],
+    "ackcident_replay": [
+      {"run_id": "run_2", "state": "admitted"}
+    ],
+    "ackcident_cancel": [
+      {"run_id": "run_1", "state": "completed"},
+      {"run_id": "run_3", "state": "cancelled"}
+    ],
+    "ackcident_minimize": [
+      {"run_id": "run_reduce_1", "state": "admitted"}
+    ],
+    "ackcident_export_regression": [
+      {
+        "scenario": "worker_crash_after_commit",
+        "scenario_revision": "r1",
+        "backend": "otp",
+        "seed": 7,
+        "fixture_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "retained_steps": ["after_commit"],
+        "variant": "idempotent",
+        "expected_effects": 1
+      }
+    ],
+    "paradox_check": [
+      {
+        "verdict_id": "art_verdict",
+        "model": "reservation_once_v1",
+        "verdict": "violated",
+        "reason": "duplicate_effect"
+      },
+      {
+        "verdict_id": "art_verdict_fixed",
+        "model": "reservation_once_v1",
+        "verdict": "satisfied",
+        "reason": "no_duplicate"
+      },
+      {
+        "verdict_id": "art_verdict_unknown",
+        "model": "reservation_once_v1",
+        "verdict": "inconclusive",
+        "reason": "unknown_outcome"
+      }
+    ],
+    "paradox_explain": [
+      {
+        "verdict_id": "art_verdict",
+        "model": "reservation_once_v1",
+        "verdict": "violated",
+        "reason": "duplicate_effect",
+        "history_id": "art_history",
+        "witness_op_ids": ["op_1", "op_2"],
+        "budget": {"expanded_states": 0, "scratch_bytes": 512, "elapsed_ms": 1},
+        "verification": "count_committed_effects"
+      },
+      {
+        "verdict_id": "art_verdict_fixed",
+        "model": "reservation_once_v1",
+        "verdict": "satisfied",
+        "reason": "no_duplicate",
+        "history_id": "art_history_fixed",
+        "witness_op_ids": [],
+        "budget": {"expanded_states": 0, "scratch_bytes": 512, "elapsed_ms": 1},
+        "verification": "count_committed_effects"
+      },
+      {
+        "verdict_id": "art_register_1",
+        "model": "register_v1",
+        "verdict": "satisfied",
+        "reason": "legal_order",
+        "history_id": "art_register_history_1",
+        "witness_op_ids": ["r", "w"],
+        "budget": {"expanded_states": 2, "scratch_bytes": 256, "elapsed_ms": 1},
+        "verification": "verify_register_history"
+      },
+      {
+        "verdict_id": "art_register_2",
+        "model": "register_v1",
+        "verdict": "violated",
+        "reason": "no_legal_order",
+        "history_id": "art_register_history_2",
+        "witness_op_ids": ["w", "r"],
+        "budget": {"expanded_states": 2, "scratch_bytes": 256, "elapsed_ms": 1},
+        "verification": "verify_register_history"
+      },
+      {
+        "verdict_id": "art_register_3",
+        "model": "register_v1",
+        "verdict": "inconclusive",
+        "reason": "budget_exhausted",
+        "history_id": "art_register_history_3",
+        "witness_op_ids": [],
+        "budget": {"expanded_states": 100000, "scratch_bytes": 67108864, "elapsed_ms": 2001},
+        "verification": "verify_register_history"
+      }
+    ]
+  },
+  "errors": [
+    {"code": "invalid_input", "retry": "correct_request", "correlation_id": "req_1"},
+    {"code": "unsupported_schema", "retry": "correct_request", "correlation_id": "req_2"},
+    {"code": "unavailable_reference", "retry": "resolve_reference", "correlation_id": "req_3"},
+    {"code": "conflict", "retry": "reconcile", "correlation_id": "req_4"},
+    {"code": "busy", "retry": "backoff", "correlation_id": "req_5"},
+    {"code": "cancelled", "retry": "reconcile", "correlation_id": "req_6"},
+    {"code": "deadline", "retry": "reconcile", "correlation_id": "req_7"},
+    {"code": "needs_review", "retry": "review", "correlation_id": "req_8"},
+    {"code": "internal", "retry": "none", "correlation_id": "req_9"}
+  ]
+}
