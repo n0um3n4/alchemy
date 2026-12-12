@@ -51,6 +51,7 @@ jobs:
         run: mix deps.get --check-locked
       - run: make test-ack-lab test-ack-control test-ack-par
       - run: make test-paradox-beta
+      - run: make test-ack-limits
       - name: Run the ACKcident beta matrix in a disposable broker namespace
         run: |
           broker_archive="$RUNNER_TEMP/alchemy-rabbitmq-4.3.6.tar.xz"

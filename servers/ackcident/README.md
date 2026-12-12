@@ -20,7 +20,9 @@ that ID again. Changed fixtures and worker builds return
 preserves older status records. Replay requires a run created with a saved
 recipe.
 
-Use `ackcident list STATE WORKSPACE`, `ackcident run STATE WORKSPACE --lab WORKER SOCKET 'ARGUMENTS'` and `ackcident status STATE WORKSPACE '{"run_id":"ID"}'` for the same operations from the CLI. The status uses an opaque run ID and returns history and trace handles as they become available. The SQLite journal holds up to 1,024 runs and admits one active run. Retry keys are retained for seven days after termination and then reserved.
+Use `ackcident list STATE WORKSPACE`, `ackcident run STATE WORKSPACE --lab WORKER SOCKET 'ARGUMENTS'` and `ackcident status STATE WORKSPACE '{"run_id":"ID"}'` for the same operations from the CLI. The status uses an opaque run ID and returns history and trace handles as they become available. The SQLite journal holds up to 1,024 runs and admits four active runs per controller. Retry keys are retained for seven days after termination and then reserved.
+
+Each run has one worker process and a 30-second worker deadline. The controller bounds BEAM schedulers, worker image size to 32 MiB and the private recorder stream to 8 KiB. It reaps the worker when the recorder surpasses its limit or the deadline expires. Full admission returns `busy`. A duplicate key returns the existing run and uses its lease. `make test-ack-limits` records the 100-request burst, the four-slot saturation test and worker termination in `dist/ack-2-limits.json`.
 
 One controller owns each state directory. `ackcident_cancel` records a
 durable cancellation request for an owned run. Status polling reports when

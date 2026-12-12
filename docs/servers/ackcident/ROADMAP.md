@@ -32,8 +32,9 @@ Read the [suite roadmap](../../../ROADMAP.md), [protocol proposal](RFC.md) and [
 - [x] **ACK-2.2** As a lab operator, I can cancel an active run or recover after the controller dies.
   - Race cancellation with commit, publication and natural completion. Terminate the controller in every active state, restart it and verify a single terminal record, no automatic redelivery across runs and removal of only resources owned by the expired lease.
   - `make test-ack-control` tests all three interrupted states, cancellation near the database commit and artifact publication, and loss of a live worker. `make test-ack-beta` also verifies that an unrelated queue survives the loss of a RabbitMQ worker lease.
-- [ ] **ACK-2.3** As a platform engineer, I can restrict the load a client may create.
+- [x] **ACK-2.3** As a platform engineer, I can restrict the load a client may create.
   - Enforce worker, runtime, storage and concurrency caps. Flood with 100 launches at a fixed admission barrier, accept no more than four and reject the rest promptly. Verify duplicate request keys consume one slot and blocked starts leave no lease.
+  - `make test-ack-limits` records busy responses on a 100-request burst, fills and drains the four durable slots, and exercises worker size, recording, deadline and journal limits in `dist/ack-2-limits.json`.
 - [ ] **ACK-2.4** As a maintainer, I can detect an instrumentation bug independently of a worker bug.
   - Mutate the simulator to skip the ledger write, duplicate a barrier and swap two event numbers. Pin tests showing each failure. Preserve bounded counters for reconciliation errors, unexpected retries, active leases and cleanup failures.
 

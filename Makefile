@@ -87,6 +87,11 @@ test-ack-control: build-ack-lab ## Exercise ACKcident cancellation and ownership
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ack_control.py --output dist/ack-2-control.json
 
+.PHONY: test-ack-limits
+test-ack-limits: ## Check the ACKcident burst, worker timeout, and recorder limits
+	cargo build --locked -p ackcident
+	$(PYTHON) scripts/test_ack_limits.py
+
 test-ackcident: build-ack-lab ## Exercise the ACKcident CLI and MCP server
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ackcident.py --output dist/ack-1-wire.json
