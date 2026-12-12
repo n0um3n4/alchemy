@@ -1,8 +1,7 @@
 defmodule Alchemy.Blackbox.Cli do
   @moduledoc false
   require Logger
-  alias Alchemy.{Artifact, Trace}
-  alias Alchemy.Blackbox.{Deployment, Ordering, Otlp, QueueSamples, Server, Store}
+  alias Alchemy.Blackbox.{Deployment, Ordering, Otlp, QueueSamples, Server, Store, TraceSnapshot}
 
   def main(args) do
     Logger.configure(level: :none)
@@ -29,12 +28,36 @@ defmodule Alchemy.Blackbox.Cli do
 
   defp run(["import-trace", directory, workspace, file]) do
     with {:ok, store} <- Store.open(directory, workspace),
-         {:ok, bytes} <- read(file),
-         {:ok, report} <- Trace.investigate_envelope(bytes),
-         {:ok, id, trace} <-
-           Artifact.decode_original_envelope(bytes, "failure_trace", "ackcident"),
-         :ok <- Store.put(store, id, "trace", %{"trace" => trace, "report" => report}) do
+         {:ok, id, snapshot} <- TraceSnapshot.seal(file),
+         :ok <- Store.put(store, id, "trace", snapshot) do
       {:ok, %{"source_id" => id}}
+    end
+  end
+
+  defp run(["import-trace", directory, workspace, file, rule, workers, chunk]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         {count, ""} <- Integer.parse(workers),
+         {size, ""} <- Integer.parse(chunk),
+         {:ok, id, snapshot} <- TraceSnapshot.seal(file, rule, count, size),
+         :ok <- Store.put(store, id, "trace", snapshot) do
+      {:ok, %{"source_id" => id}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_input}
+    end
+  end
+
+  defp run(["trace-manifest", directory, workspace, id]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         {:ok, snapshot} <- Store.get(store, id, "trace") do
+      {:ok, TraceSnapshot.manifest(snapshot)}
+    end
+  end
+
+  defp run(["trace-findings", directory, workspace, id]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         {:ok, snapshot} <- Store.get(store, id, "trace") do
+      {:ok, snapshot["report"]}
     end
   end
 

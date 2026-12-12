@@ -2,15 +2,18 @@ defmodule Alchemy.Blackbox.Server do
   @moduledoc false
   use Anubis.Server, name: "blackbox", version: "0.0.1", capabilities: [:tools]
 
-  alias Alchemy.Blackbox.Store
+  alias Alchemy.Blackbox.{Store, TraceSnapshot}
   alias Alchemy.MCP.Tools
 
   @tools %{
     "blackbox_investigate" => "Investigate a registered failure trace.",
     "blackbox_evidence" => "Read one approved trace record by report and sequence.",
-    "blackbox_timeline" => "Read an ordered page of evidence from a report."
+    "blackbox_timeline" => "Read an ordered page of evidence from a report.",
+    "blackbox_compare" =>
+      "Compare evidence, rule revisions and coverage between two owned reports."
   }
   @page 40
+  @difference_limit 20
 
   @impl true
   defdelegate supported_protocol_versions(), to: Tools
@@ -84,7 +87,42 @@ defmodule Alchemy.Blackbox.Server do
     end
   end
 
+  defp dispatch(
+         store,
+         "blackbox_compare",
+         %{"left_report_id" => left, "right_report_id" => right} = args
+       )
+       when map_size(args) == 2 do
+    with {:ok, left_findings, left_manifest} <- comparison(store, left),
+         {:ok, right_findings, right_manifest} <- comparison(store, right) do
+      removed = left_findings -- right_findings
+      added = right_findings -- left_findings
+
+      {:ok,
+       %{
+         "removed" => Enum.take(removed, @difference_limit),
+         "added" => Enum.take(added, @difference_limit),
+         "left_rule_revision" => left_manifest["rule_revision"],
+         "right_rule_revision" => right_manifest["rule_revision"],
+         "left_coverage" => left_manifest["coverage"],
+         "right_coverage" => right_manifest["coverage"],
+         "truncated" => length(removed) > @difference_limit or length(added) > @difference_limit
+       }}
+    end
+  end
+
   defp dispatch(_, _, _), do: {:error, :invalid_input}
+
+  defp comparison(store, id) do
+    with {:ok, %{"input_ids" => [source], "payload" => %{"findings" => findings}}} <-
+           Store.get(store, id, "report"),
+         {:ok, snapshot} <- Store.get(store, source, "trace") do
+      {:ok, Enum.map(findings, &Map.take(&1, ["rule", "evidence"])),
+       TraceSnapshot.manifest(snapshot)}
+    else
+      _ -> {:error, :unavailable_reference}
+    end
+  end
 
   defp source(store, report) do
     with {:ok, %{"input_ids" => [id]}} <- Store.get(store, report, "report"),
