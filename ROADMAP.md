@@ -55,7 +55,7 @@ Entry requires a maintainer and a clean checkout. The included scaffolding is a 
   - Record tool versions, lockfiles and two successful `make check` runs. Delete local build products and repeat. Prove a failing Rust test and a failing ExUnit test each stop CI.
 - [x] **M0.2** As a maintainer, I can review a small vertical change and trace its decisions.
   - Merge a sample fixture correction from a local branch after checks pass. Record its story ID, conventional commit, regression, reviewed diff and rollback note. Push main to GitHub and verify CI. Verify no direct release from a feature branch.
-- [ ] **M0.3** As a data owner, I can run all examples without exposing client data.
+- [x] **M0.3** As a data owner, I can run all examples without exposing client data.
   - Approve the synthetic corpus, inventory its origins, add a redaction sentinel and a secret scan. Fail a controlled test containing a marked dummy value in a log, snapshot or artifact.
 - [x] **M0.4** As a release owner, I can identify what we distribute.
   - Record Unlicense metadata, inspect resolved dependency licenses, separate model rights from code rights and verify that build caches, sample secrets and model weights are absent from the distribution.

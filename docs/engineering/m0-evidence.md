@@ -21,7 +21,9 @@ To repeat, manually dispatch `ci.yml` with `reproduce=true`. The independent run
 
 Run `make fixture-inventory` to validate the 12 checked-in artifacts and their references, exercise the marked log and JSON snapshot controls, and write `dist/synthetic-corpus.json`. The inventory contains each fixture's origin and SHA-256 of its exact bytes. Match those digests to the checkout being reviewed. [Fixture origins](../../examples/duplication/origins.toml) · [Example and controls](../../examples/duplication/README.md)
 
-`make demo` checks the Rust and Elixir fixture results and their fixed diagnostics on rejected inputs. The checker generates the log and snapshot controls locally and inserts the dummy marker into in-memory copies of the synthetic history and trace. The regression for a marked stderr message on a successful child process failed with the previous demo runner and passes with both streams captured. The data owner still needs to approve the corpus. [Control generator](../../scripts/check_fixture_data.py)
+`make demo` checks the Rust and Elixir fixture results and their fixed diagnostics on rejected inputs. The checker generates the log and snapshot controls locally and inserts the dummy marker into in-memory copies of the synthetic history and trace. The regression for a marked stderr message on a successful child process failed with the previous demo runner and passes with both streams captured. [Control generator](../../scripts/check_fixture_data.py)
+
+The repository maintainer accepted M1 and authorized M2 using the reviewed 12-fixture corpus in candidate `61d6149`. The inventory SHA-256 is `4c65b01021f3b444a825b8919f5427383be53d12e06a5e6592a8ced8a3611fe6`. This records M0.3 acceptance for those bytes. Regenerate the report with `make fixture-inventory` to verify the inventory. [M1 qualification](m1-evidence.md)
 
 ## M0.4 Starter distribution
 
