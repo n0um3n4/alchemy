@@ -14,13 +14,16 @@ A versioned profile fixes the task graph, allowed agent roles, model capabilitie
 | `synapse_status` | `run_id`, optional `cursor` | State, attempt counts, paged step summaries and final artifact ID when available |
 | `synapse_cancel` | `run_id` | Current state and whether cancellation was accepted |
 
-Use M1 input and output schemas. Validate caller access to each referenced object on every operation. For example, an M4 client submits these tool arguments.
+Use M1 input and output schemas. Validate caller access to each referenced object on every operation. An M4 client submits this tool call.
 
 ```json
 {
-  "profile": "investigate_failure",
-  "input_id": "art_source",
-  "request_key": "req_demo_1"
+  "name": "synapse_submit",
+  "arguments": {
+    "profile": "investigate_failure",
+    "input_id": "art_source",
+    "request_key": "req_demo_1"
+  }
 }
 ```
 
