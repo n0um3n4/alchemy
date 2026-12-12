@@ -19,12 +19,14 @@ defmodule Alchemy.Ackcident.Lab do
       when is_binary(run_id) and is_map_key(@checkpoints, scenario) and variant in @variants do
     with true <- Regex.match?(@id, run_id),
          true <- Ledger.available?(lab.writer) and Ledger.available?(lab.observer) do
-      Queue.with_queue(port, run_id, fn queue ->
+      work = fn queue ->
         with :ok <- Ledger.enqueue(lab.writer, run_id),
              :ok <- Queue.publish_order(queue) do
           deliver(lab, queue, run_id, 1, @checkpoints[scenario], variant, emit)
         end
-      end)
+      end
+
+      Queue.with_queue(port, run_id, work, fn -> emit.(%{type: "cleanup_failed"}) end)
     else
       false -> {:error, :unavailable_lab}
       error -> error
@@ -37,6 +39,11 @@ defmodule Alchemy.Ackcident.Lab do
     with {:ok, channel} <- Queue.open_attempt(queue) do
       result = supervised_attempt(lab, queue, channel, run_id, attempt, variant, checkpoint)
       closed? = Queue.close_attempt(channel) == :ok
+      if !closed?, do: emit.(%{type: "cleanup_failed"})
+
+      if result == {:ok, {:error, :unexpected_delivery}},
+        do: emit.(%{type: "unexpected_delivery"})
+
       rolled_back? = result == {:exit, :ackcident_pre_commit}
       observation = Ledger.observe(lab.observer, run_id, attempt, rolled_back?)
       acknowledged = emit_attempt(observation, result, attempt, emit)

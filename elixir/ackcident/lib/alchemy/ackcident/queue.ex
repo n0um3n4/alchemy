@@ -5,9 +5,10 @@ defmodule Alchemy.Ackcident.Queue do
 
   @timeout 1_500
 
-  def with_queue(nil, _run_id, work), do: work.(:otp)
+  def with_queue(port, run_id, work, cleanup_failed \\ fn -> :ok end)
+  def with_queue(nil, _run_id, work, _cleanup_failed), do: work.(:otp)
 
-  def with_queue(port, run_id, work) when port in 1024..65_535 do
+  def with_queue(port, run_id, work, cleanup_failed) when port in 1024..65_535 do
     case Connection.open(
            host: "127.0.0.1",
            port: port,
@@ -25,7 +26,8 @@ defmodule Alchemy.Ackcident.Queue do
             _ -> {:error, :unavailable_lab}
           end
         after
-          close(connection.pid, fn -> Connection.close(connection, @timeout) end)
+          if close(connection.pid, fn -> Connection.close(connection, @timeout) end) != :ok,
+            do: cleanup_failed.()
         end
 
       _ ->
@@ -83,7 +85,7 @@ defmodule Alchemy.Ackcident.Queue do
         {:ok, delivery}
 
       {:basic_deliver, _, _} ->
-        {:error, :unavailable_lab}
+        {:error, :unexpected_delivery}
 
       {:basic_cancel, %{consumer_tag: ^consumer}} ->
         {:error, :unavailable_lab}

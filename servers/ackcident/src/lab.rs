@@ -162,8 +162,8 @@ impl Lab {
         cancelled: &dyn Fn() -> bool,
     ) -> Observation {
         let mut journal = Vec::new();
-        let status = if cancelled() {
-            Termination::Interrupted
+        let (status, cleanup_failed) = if cancelled() {
+            (Termination::Interrupted, false)
         } else {
             self.collect(id, scenario, variant, backend, &mut journal, cancelled)
                 .await
@@ -174,6 +174,7 @@ impl Lab {
             matches!(status, Termination::Exited(status) if status.success()),
         );
         observation.deadline = matches!(status, Termination::Deadline);
+        observation.diagnostics.cleanup_failure |= cleanup_failed;
         observation
     }
 
@@ -185,7 +186,7 @@ impl Lab {
         backend: Backend,
         journal: &mut Vec<u8>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Termination {
+    ) -> (Termination, bool) {
         let mut command = Command::new(&self.worker);
         command
             .env_clear()
@@ -204,16 +205,16 @@ impl Lab {
             .kill_on_drop(true);
         if backend == Backend::Rabbitmq {
             let Some(port) = self.rabbit_port else {
-                return Termination::Interrupted;
+                return (Termination::Interrupted, false);
             };
             command.arg("rabbitmq").arg(port.to_string());
         }
         let Ok(mut child) = command.spawn() else {
-            return Termination::Interrupted;
+            return (Termination::Interrupted, false);
         };
         let (Some(mut lease), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill().await;
-            return Termination::Interrupted;
+            let cleanup_failed = child.kill().await.is_err();
+            return (Termination::Interrupted, cleanup_failed);
         };
         let mut stdout = stdout.take(JOURNAL_CAP as u64 + 1);
         let work = timeout(Duration::from_millis(DEADLINE_MS), async {
@@ -242,11 +243,13 @@ impl Lab {
                 Err(_) => Termination::Deadline,
             },
         };
-        if !matches!(status, Termination::Exited(_)) {
+        let cleanup_failed = if matches!(status, Termination::Exited(_)) {
+            false
+        } else {
             drop(lease);
-            let _ = child.kill().await;
-        }
-        status
+            child.kill().await.is_err()
+        };
+        (status, cleanup_failed)
     }
 }
 
@@ -262,6 +265,8 @@ enum Frame {
     Finished {
         acknowledged: bool,
     },
+    CleanupFailed,
+    UnexpectedDelivery,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -282,6 +287,14 @@ pub struct Observation {
     attempts: Vec<Attempt>,
     pub complete: bool,
     pub deadline: bool,
+    pub diagnostics: Diagnostics,
+}
+
+#[derive(Default)]
+pub struct Diagnostics {
+    pub reconciliation_error: bool,
+    pub unexpected_retry: bool,
+    pub cleanup_failure: bool,
 }
 
 impl Observation {
@@ -289,20 +302,27 @@ impl Observation {
         let mut attempts = Vec::new();
         let mut finished = None;
         let mut intact = journal.len() <= JOURNAL_CAP;
+        let mut diagnostics = Diagnostics::default();
         for line in journal.split_inclusive(|byte| *byte == b'\n') {
             if !line.ends_with(b"\n") || finished.is_some() {
                 intact = false;
                 break;
             }
             match serde_json::from_slice(line) {
+                Ok(Frame::Attempt { attempt, .. })
+                    if usize::from(attempt) != attempts.len() + 1
+                        || usize::from(attempt) > scenario.attempts() =>
+                {
+                    diagnostics.unexpected_retry = true;
+                    intact = false;
+                    break;
+                }
                 Ok(Frame::Attempt {
                     attempt,
                     outcome,
                     delta,
                     crashed,
-                }) if usize::from(attempt) == attempts.len() + 1
-                    && usize::from(attempt) <= scenario.attempts()
-                    && (!crashed || (scenario != Scenario::NoFault && attempt == 1))
+                }) if (!crashed || (scenario != Scenario::NoFault && attempt == 1))
                     && matches!(
                         (outcome, delta),
                         (Outcome::Committed, Some(0 | 1))
@@ -310,6 +330,7 @@ impl Observation {
                             | (Outcome::Unknown, None)
                     ) =>
                 {
+                    diagnostics.reconciliation_error |= outcome == Outcome::Unknown;
                     attempts.push(Attempt {
                         outcome,
                         delta,
@@ -317,6 +338,8 @@ impl Observation {
                     });
                 }
                 Ok(Frame::Finished { acknowledged }) => finished = Some(acknowledged),
+                Ok(Frame::CleanupFailed) => diagnostics.cleanup_failure = true,
+                Ok(Frame::UnexpectedDelivery) => diagnostics.unexpected_retry = true,
                 _ => {
                     intact = false;
                     break;
@@ -325,6 +348,8 @@ impl Observation {
         }
         let complete = intact
             && exited_cleanly
+            && !diagnostics.unexpected_retry
+            && !diagnostics.cleanup_failure
             && finished == Some(true)
             && attempts.len() == scenario.attempts()
             && attempts
@@ -336,6 +361,7 @@ impl Observation {
             attempts,
             complete,
             deadline: false,
+            diagnostics,
         }
     }
 

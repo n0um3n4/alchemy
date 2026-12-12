@@ -306,7 +306,13 @@ impl Coordinator {
         if observation.complete && run.history_id.is_some() && run.trace_id.is_some() {
             run.state = "completed".into();
         }
-        journal.finish(&self.workspace, &run, timestamp, observation.deadline)
+        journal.finish(
+            &self.workspace,
+            &run,
+            timestamp,
+            observation.deadline,
+            &observation.diagnostics,
+        )
     }
 
     fn journal(&self) -> Result<Journal, FailureCode> {
@@ -379,15 +385,26 @@ async fn run() -> Result<ExitCode, FailureCode> {
         return Ok(exit);
     }
 
-    let (tool, args) = match (mode.to_str(), rest) {
-        (Some("list"), []) => ("ackcident_list_scenarios", JsonObject::new()),
-        (Some("run"), [args]) => ("ackcident_run", parse_json(args)?),
-        (Some("replay"), [args]) => ("ackcident_replay", parse_json(args)?),
-        (Some("cancel"), [args]) => ("ackcident_cancel", parse_json(args)?),
-        (Some("status"), [args]) => ("ackcident_status", parse_json(args)?),
+    let value = match (mode.to_str(), rest) {
+        (Some("list"), []) => {
+            coordinator.dispatch("ackcident_list_scenarios", JsonObject::new(), &|| false)?
+        }
+        (Some("run"), [args]) => {
+            coordinator.dispatch("ackcident_run", parse_json(args)?, &|| false)?
+        }
+        (Some("replay"), [args]) => {
+            coordinator.dispatch("ackcident_replay", parse_json(args)?, &|| false)?
+        }
+        (Some("cancel"), [args]) => {
+            coordinator.dispatch("ackcident_cancel", parse_json(args)?, &|| false)?
+        }
+        (Some("status"), [args]) => {
+            coordinator.dispatch("ackcident_status", parse_json(args)?, &|| false)?
+        }
+        (Some("metrics"), []) => serde_json::to_value(coordinator.journal()?.metrics(workspace)?)
+            .map_err(|_| FailureCode::Internal)?,
         _ => return Err(FailureCode::InvalidInput),
     };
-    let value = coordinator.dispatch(tool, args, &|| false)?;
     serde_json::to_writer(io::stdout().lock(), &value).map_err(|_| FailureCode::Internal)?;
     println!();
     Ok(ExitCode::SUCCESS)

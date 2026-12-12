@@ -2,15 +2,15 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use alchemy_contracts::tool_failure::FailureCode;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
-use crate::recipe::Recipe;
+use crate::{lab::Diagnostics, recipe::Recipe};
 
 const CAPACITY: u32 = 1024;
 const ACTIVE_CAPACITY: u32 = 4;
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 
 const RUNS: &str =
     "CREATE TABLE runs_next (
@@ -19,7 +19,7 @@ const RUNS: &str =
         request_key TEXT NOT NULL,
         fingerprint BLOB NOT NULL CHECK (length(fingerprint) = 32),
         state TEXT NOT NULL CHECK (state IN ('admitted','running','reconciling','completed','failed','cancelled')),
-        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 2),
+        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 3),
         history_id TEXT,
         trace_id TEXT,
         ended_at INTEGER,
@@ -40,6 +40,14 @@ pub struct Run {
     pub trace_id: Option<String>,
 }
 
+#[derive(Serialize)]
+pub struct Metrics {
+    active_leases: u32,
+    reconciliation_errors: u32,
+    unexpected_retries: u32,
+    cleanup_failures: u32,
+}
+
 pub struct Journal {
     conn: Connection,
 }
@@ -58,7 +66,7 @@ impl Journal {
             .map_err(failure)?;
         match schema(&conn)? {
             SCHEMA => (),
-            0 => migrate(&mut conn)?,
+            0 | 1 => migrate(&mut conn)?,
             _ => return Err(FailureCode::UnsupportedSchema),
         }
         conn.execute_batch("PRAGMA foreign_keys = ON;")
@@ -237,8 +245,11 @@ impl Journal {
         run: &Run,
         now: i64,
         deadline: bool,
+        diagnostics: &Diagnostics,
     ) -> Result<(), FailureCode> {
-        let changed = self.conn.execute(
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(failure)?;
+        let changed = tx.execute(
             "UPDATE runs SET state = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE ?1 END,
                 attempt_count = ?2, history_id = ?3, trace_id = ?4, ended_at = ?5,
                 failure_code = CASE WHEN cancel_requested = 1 THEN 'cancelled'
@@ -250,7 +261,37 @@ impl Journal {
         if changed != 1 {
             return Err(FailureCode::UnavailableReference);
         }
-        Ok(())
+        tx.execute(
+            "INSERT INTO run_diagnostics VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                workspace,
+                run.run_id,
+                diagnostics.reconciliation_error,
+                diagnostics.unexpected_retry,
+                diagnostics.cleanup_failure
+            ],
+        )
+        .map_err(failure)?;
+        tx.commit().map_err(failure)
+    }
+
+    pub fn metrics(&self, workspace: &str) -> Result<Metrics, FailureCode> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) - COUNT(ended_at), COALESCE(SUM(reconciliation_error), 0),
+                    COALESCE(SUM(unexpected_retry), 0), COALESCE(SUM(cleanup_failure), 0)
+             FROM runs LEFT JOIN run_diagnostics USING (workspace, run_id) WHERE workspace = ?1",
+                [workspace],
+                |row| {
+                    Ok(Metrics {
+                        active_leases: row.get(0)?,
+                        reconciliation_errors: row.get(1)?,
+                        unexpected_retries: row.get(2)?,
+                        cleanup_failures: row.get(3)?,
+                    })
+                },
+            )
+            .map_err(failure)
     }
 }
 
@@ -265,9 +306,10 @@ fn migrate(conn: &mut Connection) -> Result<(), FailureCode> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(failure)?;
-    match schema(&tx)? {
+    let prior = schema(&tx)?;
+    match prior {
         SCHEMA => return tx.commit().map_err(failure),
-        0 => (),
+        0 | 1 => (),
         _ => return Err(FailureCode::UnsupportedSchema),
     }
     tx.execute_batch(RUNS).map_err(failure)?;
@@ -278,7 +320,16 @@ fn migrate(conn: &mut Connection) -> Result<(), FailureCode> {
             |row| row.get(0),
         )
         .map_err(failure)?;
-    if legacy {
+    if prior == 1 {
+        tx.execute_batch(
+            "INSERT INTO runs_next (workspace, run_id, request_key, fingerprint, state, attempt_count,
+                                   history_id, trace_id, ended_at, cancel_requested, failure_code)
+             SELECT workspace, run_id, request_key, fingerprint, state, attempt_count,
+                    history_id, trace_id, ended_at, cancel_requested, failure_code FROM runs;
+             DROP TABLE runs;",
+        )
+        .map_err(failure)?;
+    } else if legacy {
         tx.execute_batch(
             "INSERT INTO runs_next (workspace, run_id, request_key, fingerprint, state, attempt_count,
                                    history_id, trace_id, ended_at)
@@ -294,6 +345,15 @@ fn migrate(conn: &mut Connection) -> Result<(), FailureCode> {
              workspace TEXT NOT NULL,
              run_id TEXT NOT NULL,
              recipe BLOB NOT NULL CHECK (length(recipe) <= 2048),
+             PRIMARY KEY (workspace, run_id),
+             FOREIGN KEY (workspace, run_id) REFERENCES runs (workspace, run_id)
+         ) STRICT;
+         CREATE TABLE run_diagnostics (
+             workspace TEXT NOT NULL,
+             run_id TEXT NOT NULL,
+             reconciliation_error INTEGER NOT NULL CHECK (reconciliation_error IN (0, 1)),
+             unexpected_retry INTEGER NOT NULL CHECK (unexpected_retry IN (0, 1)),
+             cleanup_failure INTEGER NOT NULL CHECK (cleanup_failure IN (0, 1)),
              PRIMARY KEY (workspace, run_id),
              FOREIGN KEY (workspace, run_id) REFERENCES runs (workspace, run_id)
          ) STRICT;",
