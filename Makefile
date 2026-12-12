@@ -5,6 +5,7 @@ export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
 .PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir build-probe test-probe probe-transcripts test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
+.PHONY: build-ack-lab test-ack-lab
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -63,6 +64,12 @@ test-rust: ## Run Rust unit and documentation tests
 
 test-elixir: ## Run ExUnit with warnings as errors
 	cd elixir && mix test --warnings-as-errors
+
+build-ack-lab:
+	cd elixir/ackcident && mix compile --warnings-as-errors && mix escript.build
+
+test-ack-lab: build-ack-lab ## Run the ACKcident worker against disposable PostgreSQL
+	$(PYTHON) scripts/test_ack_lab.py --output dist/ack-1-lab.json
 
 build-probe:
 	cargo build --locked -p alchemy-stdio-probe

@@ -12,8 +12,9 @@ Read the [suite roadmap](../../../ROADMAP.md), [protocol proposal](RFC.md) and [
 
 - [ ] **ACK-1.1** As a developer, I can discover the available scenarios and start a bounded run against an isolated demo.
   - Implement list, run and status tools over the same Rust state machine as the local CLI. Capture a transcript showing a successful launch, an unavailable lab, a duplicate request and rejection of an extra target field before any resource allocation.
-- [ ] **ACK-1.2** As a queue maintainer, I can reproduce the gap between a committed reservation and its acknowledgement.
+- [x] **ACK-1.2** As a queue maintainer, I can reproduce the gap between a committed reservation and its acknowledgement.
   - Build the supervised Elixir worker, durable pending delivery and PostgreSQL ledger. Record one delivery, two attempts, one deliberate worker exit, two ledger entries and one final acknowledgement. An independent read-only assertion must confirm both effects.
+  - Run the [socket-only PostgreSQL lab](../../../elixir/ackcident/README.md) to reproduce the counts.
 - [ ] **ACK-1.3** As a reviewer, I can inspect evidence even when a worker never reports its final result.
   - Persist the ordered trace and history separately. Test a lost completion event with a visible ledger entry, an unresolvable transaction and truncated recording. Assert the first case reconciles, the second is unknown and the last is incomplete.
 

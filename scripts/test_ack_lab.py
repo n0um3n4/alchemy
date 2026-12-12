@@ -1,0 +1,85 @@
+"""Exercise the OTP worker using disposable PostgreSQL and independent SQL counts."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+
+from disposable_postgres import disposable_postgres
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LAB = ROOT / "elixir/ackcident"
+CONTROL = "no_fault"
+CRASH = "worker_crash_after_commit"
+
+
+def run(lab, run_id, scenario, variant):
+    result = subprocess.run(
+        [LAB / "ackcident_lab", lab.socket, run_id, scenario, variant],
+        capture_output=True, text=True, check=True, timeout=15,
+    )
+    assert result.stderr == "", result.stderr
+    return [json.loads(line) for line in result.stdout.splitlines()]
+
+
+def counts(lab, run_id):
+    values = lab.sql("""
+        SELECT count(*), max(attempts),
+               (SELECT count(*) FROM ackcident_lab.effects WHERE run_id = :'run'),
+               count(*) FILTER (WHERE acknowledged)
+        FROM ackcident_lab.deliveries WHERE run_id = :'run';
+        """, role="ackcident_observer", read_only=True, variables=(("run", run_id),))
+    return dict(zip(("deliveries", "attempts", "effects", "acknowledgements"),
+                    map(int, values.split("|")), strict=True))
+
+
+def check_ledger():
+    results = {}
+    with disposable_postgres() as lab:
+        assert lab.sql("SHOW listen_addresses;") == ""
+        lab.sql((LAB / "priv/lab.sql").read_text(encoding="utf8"))
+        version = lab.sql("SHOW server_version;")
+
+        for case, scenario, variant, deltas in (
+            ("control", CONTROL, "naive", [1]),
+            ("duplicate", CRASH, "naive", [1, 1]),
+            ("deduplicated", CRASH, "idempotent", [1, 0]),
+        ):
+            events = run(lab, case, scenario, variant)
+            assert events == [
+                {"type": "attempt", "attempt": attempt, "outcome": "committed", "delta": delta,
+                 "crashed": attempt == 1 and scenario == CRASH}
+                for attempt, delta in enumerate(deltas, start=1)
+            ] + [{"type": "finished", "acknowledged": True}], events
+            database = counts(lab, case)
+            assert database == {
+                "deliveries": 1, "attempts": len(deltas), "effects": sum(deltas), "acknowledgements": 1,
+            }, database
+            results[case] = {"frames": events, "database": database}
+
+        assert run(lab, "duplicate", CRASH, "naive") == [{"type": "failed", "code": "conflict"}]
+        assert counts(lab, "duplicate") == results["duplicate"]["database"]
+
+        lab.sql("REVOKE SELECT ON ackcident_lab.attempt_audit FROM ackcident_observer;")
+        events = run(lab, "uncertain", CRASH, "naive")
+        assert events == [
+            {"type": "attempt", "attempt": 1, "outcome": "unknown", "delta": None, "crashed": True},
+            {"type": "finished", "acknowledged": False},
+        ], events
+        database = counts(lab, "uncertain")
+        assert database == {"deliveries": 1, "attempts": 1, "effects": 1, "acknowledgements": 0}
+        results["uncertain"] = {"frames": events, "database": database}
+    return {"profile": "otp_reservations_v1", "postgresql": version, "cases": results}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Save the synthetic rollout observations")
+    options = parser.parse_args()
+    report = check_ledger()
+    if options.output is not None:
+        options.output.parent.mkdir(parents=True, exist_ok=True)
+        options.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf8")
+    for case, result in report["cases"].items():
+        print(f"ACK-1 {case}: {result['database']}")
