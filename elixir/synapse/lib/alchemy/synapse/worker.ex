@@ -52,7 +52,7 @@ defmodule Alchemy.Synapse.Worker do
   end
 
   defp reserve(%{conn: conn, budget: budget} = context, run, step, role) do
-    case Budget.reserve(budget, %{role: role, context: 64}) do
+    case Budget.reserve(budget, Profile.model_requirement(run.profile, role)) do
       {:wait, reason} ->
         with :ok <- Ledger.budget_wait(conn, run, step, reason) do
           Process.sleep(@budget_poll_ms)

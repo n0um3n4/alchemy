@@ -1,7 +1,10 @@
 defmodule Alchemy.Synapse.Profile do
   @moduledoc false
 
+  alias Alchemy.Synapse.LocalModel
+
   @name "inventory_summary"
+  @local "inventory_local_count"
   @effect_profiles %{
     "inventory_deduplicated" => :deduplicated,
     "inventory_unprotected" => :unprotected
@@ -18,6 +21,12 @@ defmodule Alchemy.Synapse.Profile do
 
   def versions(true),
     do: Map.merge(versions(), Map.new(@effect_profiles, fn {name, _} -> {name, @revision} end))
+
+  def versions(effects, nil), do: versions(effects)
+  def versions(effects, _local), do: Map.put(versions(effects), @local, @revision)
+
+  def model_requirement(@local, :count), do: %{role: :local_count, context: 256}
+  def model_requirement(_, role), do: %{role: role, context: 64}
 
   def effect_policy(name), do: Map.get(@effect_profiles, name, :read_only)
 
@@ -48,6 +57,21 @@ defmodule Alchemy.Synapse.Profile do
     }
   end
 
+  def budget(nil), do: budget()
+
+  def budget(_) do
+    base = budget()
+    model = LocalModel.profile()
+
+    %{
+      base
+      | capacity: base.capacity + model.weights + model.runtime,
+        headroom: max(base.headroom, LocalModel.headroom()),
+        models: [model | base.models],
+        approved: MapSet.put(base.approved, model.digest)
+    }
+  end
+
   def infer(@digest, :count, input), do: {:ok, %{role: "count", value: input.observed}}
 
   def infer(@digest, :discrepancy, input),
@@ -55,7 +79,8 @@ defmodule Alchemy.Synapse.Profile do
 
   def infer(_, _, _), do: {:error, :unregistered_model}
 
-  def plan(name, @revision) when name == @name or is_map_key(@effect_profiles, name) do
+  def plan(name, @revision)
+      when name in [@name, @local] or is_map_key(@effect_profiles, name) do
     nodes = [
       %{role: :planner, needs: [], tool: nil},
       %{role: :count, needs: [0], tool: nil},

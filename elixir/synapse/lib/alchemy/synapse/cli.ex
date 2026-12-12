@@ -3,7 +3,7 @@ defmodule Alchemy.Synapse.Cli do
   require Logger
 
   alias Alchemy.Artifact
-  alias Alchemy.Synapse.{Budget, Effects, Ledger, Profile, Runtime, Server}
+  alias Alchemy.Synapse.{Budget, Effects, Ledger, LocalModel, Profile, Runtime, Server}
 
   def main(args) do
     Logger.configure(level: :none)
@@ -74,19 +74,16 @@ defmodule Alchemy.Synapse.Cli do
 
   defp worker(ctx) do
     with {:ok, tasks} <- Task.Supervisor.start_link(max_children: 5),
-         {:ok, budget} <- Budget.start_link(Profile.budget()) do
-      Runtime.start_link(Map.merge(ctx, %{tasks: tasks, budget: budget, model: &Profile.infer/3}))
+         {:ok, budget} <- Budget.start_link(Profile.budget(ctx.local_model)),
+         {:ok, local} <- LocalModel.start(ctx.local_model) do
+      model = fn digest, role, input -> LocalModel.infer(local, digest, role, input) end
+      Runtime.start_link(Map.merge(ctx, %{tasks: tasks, budget: budget, model: model}))
     end
   end
 
   defp context(socket, {workspace, actor} = scope, inputs) do
-    {effects, inputs} =
-      case inputs do
-        ["--effects" | rest] -> {true, rest}
-        _ -> {false, inputs}
-      end
-
-    with true <- Artifact.valid_id?(workspace) and Artifact.valid_id?(actor),
+    with {:ok, effects, local, inputs} <- capabilities(inputs),
+         true <- Artifact.valid_id?(workspace) and Artifact.valid_id?(actor),
          true <- Path.type(socket) == :absolute and File.dir?(socket),
          true <-
            inputs != [] and length(inputs) <= 2 and
@@ -104,12 +101,23 @@ defmodule Alchemy.Synapse.Cli do
          scope: scope,
          inputs: Enum.uniq(inputs),
          authorize: authorize,
-         profiles: Profile.versions(effects),
+         profiles: Profile.versions(effects, local),
+         local_model: local,
          destination: if(effects, do: &Effects.deliver/3)
        }}
     else
       false -> {:error, :invalid_input}
+      {:error, :unavailable_model} = error -> error
       {:error, _} -> {:error, :storage_unavailable}
     end
   end
+
+  defp capabilities(["--effects" | rest]), do: {:ok, true, nil, rest}
+
+  defp capabilities(["--local-model", script, executable, model | rest]) do
+    with {:ok, config} <- LocalModel.configure(script, executable, model),
+         do: {:ok, false, config, rest}
+  end
+
+  defp capabilities(inputs), do: {:ok, false, nil, inputs}
 end
