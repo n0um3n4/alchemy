@@ -21,4 +21,6 @@ Both probes reject duplicate JSON object keys before SDK validation and close th
 
 Both probes discard a final unframed fragment of up to 1 MiB and exit cleanly on EOF. The harness sends a complete synthetic call without its newline after a valid session and checks for a quiet exit. It also checks oversized input with and without a trailing newline. [MCP 2025-11-25 stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio) · [MCP 2026-07-28 stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) · [OTP line-mode port](https://www.erlang.org/docs/27/apps/erts/erlang.html#open_port/2)
 
+Run `make probe-transcripts` to save the Python client's verified exchanges with both servers to `dist/probe-transcripts.json`. The report includes the pinned contract digest, input chunks, output lines, EOF and exit codes. Chunks above 4 KiB are recorded by byte count and SHA-256 digest. The capture uses the test-only synthetic inputs from the harness.
+
 M1.1 remains open for shared transport review. The [first sprint](../docs/engineering/first-sprint.md) requires M0 completion before merging M1 implementation.
