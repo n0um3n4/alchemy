@@ -127,6 +127,153 @@
         "budget": {"expanded_states": 100000, "scratch_bytes": 67108864, "elapsed_ms": 2001},
         "verification": "verify_register_history"
       }
+    ],
+    "blackbox_investigate": [
+      {"report_id": "art_report", "finding_count": 1, "gap_count": 0},
+      {"report_id": "art_report_fixed", "finding_count": 0, "gap_count": 0}
+    ],
+    "blackbox_timeline": [
+      {
+        "events": [
+          {
+            "source_id": "art_source", "seq": 1, "event": "committed", "operation_id": "order_1", "attempt": 1,
+            "ordering": "ordered", "uncertain": false
+          }
+        ],
+        "next_cursor": "page_2"
+      },
+      {
+        "events": [
+          {
+            "source_id": "art_source_gap", "seq": 3, "event": "redelivered", "operation_id": "order_1", "attempt": 2,
+            "ordering": "incomparable", "uncertain": true
+          }
+        ]
+      },
+      {"events": []}
+    ],
+    "blackbox_evidence": [
+      {"source_id": "art_source", "seq": 4, "event": "committed", "operation_id": "order_1", "attempt": 2}
+    ],
+    "blackbox_compare": [
+      {
+        "added": [],
+        "removed": [
+          {
+            "rule": "duplicate_commit",
+            "evidence": [{"source_id": "art_source", "seq": 1}, {"source_id": "art_source", "seq": 4}]
+          }
+        ],
+        "left_rule_revision": "r1",
+        "right_rule_revision": "r1",
+        "left_coverage": "complete",
+        "right_coverage": "complete",
+        "truncated": false
+      }
+    ],
+    "entropy_index": [
+      {"index_id": "idx_head", "coverage": "partial", "exclusions": [{"reason": "unsupported_syntax", "count": 1}]},
+      {"index_id": "idx_base", "coverage": "complete", "exclusions": []}
+    ],
+    "entropy_impact": [
+      {
+        "report_id": "art_impact",
+        "coverage": "partial",
+        "unresolved_edges": 1,
+        "suggested_scenarios": ["worker_crash_after_commit"],
+        "truncated": false
+      },
+      {"report_id": "art_impact_empty", "coverage": "complete", "unresolved_edges": 0, "suggested_scenarios": [],
+       "truncated": false}
+    ],
+    "entropy_explain": [
+      {
+        "status": "path_found",
+        "path": [
+          {
+            "from": "Inventory.Worker", "to": "Inventory.Store", "kind": "elixir_call", "source_id": "source_worker",
+            "start_line": 7, "end_line": 7
+          }
+        ]
+      },
+      {"status": "no_known_path"}
+    ],
+    "entropy_drift": [
+      {
+        "added_violations": [
+          {
+            "from": "Billing.Rule", "to": "Billing.Record", "kind": "elixir_call", "source_id": "source_rule",
+            "start_line": 11, "end_line": 11, "rule_id": "layer_boundary"
+          }
+        ],
+        "removed_violations": [],
+        "added_cycles": [
+          {
+            "edges": [
+              {
+                "from": "Billing.Rule", "to": "Billing.Record", "kind": "elixir_call", "source_id": "source_rule",
+                "start_line": 11, "end_line": 11
+              },
+              {
+                "from": "Billing.Record", "to": "Billing.Rule", "kind": "elixir_call", "source_id": "source_record",
+                "start_line": 20, "end_line": 21
+              }
+            ]
+          }
+        ],
+        "removed_cycles": [],
+        "branch_deltas": [{"function_id": "record_invoice_1", "base": 1, "head": 3}],
+        "truncated": true
+      }
+    ],
+    "entropy_coupling": [
+      {
+        "module": "Inventory.Store",
+        "window": {"first_revision": "rev_1", "last_revision": "rev_12", "eligible_commits": 9},
+        "exclusions": [{"reason": "merge", "count": 2}, {"reason": "large_change", "count": 1}],
+        "shallow": false,
+        "touches": 6,
+        "ranking": [{"module": "Inventory.Worker", "touches": 4, "joint_touches": 3, "union_touches": 7}],
+        "truncated": false
+      },
+      {
+        "module": "Inventory.Store",
+        "window": {"first_revision": "rev_1", "last_revision": "rev_1", "eligible_commits": 0},
+        "exclusions": [{"reason": "large_change", "count": 1}],
+        "shallow": true,
+        "touches": 0,
+        "ranking": [],
+        "truncated": false
+      }
+    ],
+    "synapse_submit": [
+      {"run_id": "run_syn_1", "state": "queued"}
+    ],
+    "synapse_status": [
+      {
+        "run_id": "run_syn_1",
+        "state": "succeeded",
+        "attempt_count": 1,
+        "steps": [{"step_id": "step_root", "state": "succeeded", "attempt_count": 1}],
+        "artifact_id": "art_agent"
+      },
+      {
+        "run_id": "run_syn_2",
+        "state": "running",
+        "attempt_count": 0,
+        "steps": [{"step_id": "step_first", "state": "ready", "attempt_count": 0}],
+        "next_cursor": "steps_page_2"
+      },
+      {
+        "run_id": "run_syn_3",
+        "state": "needs_review",
+        "attempt_count": 1,
+        "steps": [{"step_id": "step_review", "state": "needs_review", "attempt_count": 1}]
+      }
+    ],
+    "synapse_cancel": [
+      {"run_id": "run_syn_2", "state": "running", "accepted": true},
+      {"run_id": "run_syn_1", "state": "succeeded", "accepted": false}
     ]
   },
   "errors": [
