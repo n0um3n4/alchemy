@@ -1,0 +1,294 @@
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
+
+use alchemy_contracts::tool_failure::FailureCode;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+
+pub const REVISION: &str = "otp_reservations_v1";
+pub const DEADLINE_MS: u64 = 30_000;
+const JOURNAL_CAP: usize = 8192;
+const ORDER_ID: &str = "order_1";
+
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Scenario {
+    NoFault,
+    WorkerCrashAfterCommit,
+}
+
+impl Scenario {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NoFault => "no_fault",
+            Self::WorkerCrashAfterCommit => "worker_crash_after_commit",
+        }
+    }
+
+    pub fn attempts(self) -> usize {
+        match self {
+            Self::NoFault => 1,
+            Self::WorkerCrashAfterCommit => 2,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Lab {
+    worker: PathBuf,
+    socket: PathBuf,
+}
+
+impl Lab {
+    pub fn configured(worker: PathBuf, socket: PathBuf) -> Result<Self, FailureCode> {
+        let worker = fs::canonicalize(worker).map_err(|_| FailureCode::UnavailableReference)?;
+        let socket = fs::canonicalize(socket).map_err(|_| FailureCode::UnavailableReference)?;
+        let worker_meta = worker
+            .metadata()
+            .map_err(|_| FailureCode::UnavailableReference)?;
+        let socket_meta = socket
+            .metadata()
+            .map_err(|_| FailureCode::UnavailableReference)?;
+        if !worker_meta.is_file()
+            || worker_meta.permissions().mode() & 0o111 == 0
+            || !socket_meta.is_dir()
+            || socket_meta.permissions().mode() & 0o077 != 0
+        {
+            return Err(FailureCode::UnavailableReference);
+        }
+        Ok(Self { worker, socket })
+    }
+
+    pub fn available(&self) -> bool {
+        use std::os::unix::fs::FileTypeExt;
+        fs::symlink_metadata(self.socket.join(".s.PGSQL.5432"))
+            .is_ok_and(|metadata| metadata.file_type().is_socket())
+    }
+
+    pub async fn run(&self, id: &str, scenario: Scenario, variant: &str) -> Observation {
+        let mut journal = Vec::new();
+        let status = self.collect(id, scenario, variant, &mut journal).await;
+        Observation::decode(
+            &journal,
+            scenario,
+            status.is_some_and(|status| status.success()),
+        )
+    }
+
+    async fn collect(
+        &self,
+        id: &str,
+        scenario: Scenario,
+        variant: &str,
+        journal: &mut Vec<u8>,
+    ) -> Option<ExitStatus> {
+        let mut child = Command::new(&self.worker)
+            .env_clear()
+            .env(
+                "PATH",
+                std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+            )
+            .arg(&self.socket)
+            .args([id, scenario.name(), variant])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let mut stdout = child.stdout.take()?.take(JOURNAL_CAP as u64 + 1);
+        let result = timeout(Duration::from_millis(DEADLINE_MS), async {
+            stdout.read_to_end(journal).await?;
+            child.wait().await
+        })
+        .await;
+        match result {
+            Ok(Ok(status)) => Some(status),
+            _ => {
+                let _ = child.kill().await;
+                None
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Frame {
+    Attempt {
+        attempt: u8,
+        outcome: Outcome,
+        delta: Option<u8>,
+        crashed: bool,
+    },
+    Finished {
+        acknowledged: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Committed,
+    Unknown,
+}
+
+struct Attempt {
+    outcome: Outcome,
+    delta: Option<u8>,
+    crashed: bool,
+}
+
+pub struct Observation {
+    attempts: Vec<Attempt>,
+    pub complete: bool,
+}
+
+impl Observation {
+    pub fn decode(journal: &[u8], scenario: Scenario, exited_cleanly: bool) -> Self {
+        let mut attempts = Vec::new();
+        let mut finished = None;
+        let mut intact = journal.len() <= JOURNAL_CAP;
+        for line in journal.split_inclusive(|byte| *byte == b'\n') {
+            if !line.ends_with(b"\n") || finished.is_some() {
+                intact = false;
+                break;
+            }
+            match serde_json::from_slice(line) {
+                Ok(Frame::Attempt {
+                    attempt,
+                    outcome,
+                    delta,
+                    crashed,
+                }) if usize::from(attempt) == attempts.len() + 1
+                    && usize::from(attempt) <= scenario.attempts()
+                    && (!crashed
+                        || (scenario == Scenario::WorkerCrashAfterCommit && attempt == 1))
+                    && matches!(
+                        (outcome, delta),
+                        (Outcome::Committed, Some(0 | 1)) | (Outcome::Unknown, None)
+                    ) =>
+                {
+                    attempts.push(Attempt {
+                        outcome,
+                        delta,
+                        crashed,
+                    });
+                }
+                Ok(Frame::Finished { acknowledged }) => finished = Some(acknowledged),
+                _ => {
+                    intact = false;
+                    break;
+                }
+            }
+        }
+        let complete = intact
+            && exited_cleanly
+            && finished == Some(true)
+            && attempts.len() == scenario.attempts()
+            && attempts
+                .iter()
+                .all(|attempt| attempt.outcome == Outcome::Committed)
+            && (scenario == Scenario::NoFault || attempts[0].crashed);
+        Self { attempts, complete }
+    }
+
+    pub fn attempt_count(&self) -> usize {
+        self.attempts.len()
+    }
+
+    pub fn history(&self, run: &str, id: &str) -> Value {
+        let operations: Vec<_> = self
+            .attempts
+            .iter()
+            .enumerate()
+            .map(|(index, attempt)| {
+                let number = index + 1;
+                json!({
+                    "op_id": format!("op_{number}"),
+                    "client_id": format!("worker_{number}"),
+                    "key": ORDER_ID,
+                    "action": "reserve",
+                    "start_tick": 2 * index + 1,
+                    "end_tick": 2 * index + 2,
+                    "outcome": attempt.outcome,
+                    "result": attempt.delta,
+                })
+            })
+            .collect();
+        json!({
+            "schema_version": 1, "kind": "history", "artifact_id": id, "run_id": run,
+            "producer": "ackcident",
+            "payload": {"model": "reservation_once_v1", "complete": self.complete, "operations": operations},
+        })
+    }
+
+    pub fn trace(&self, run: &str, id: &str) -> Option<Value> {
+        let mut events = Vec::new();
+        let mut add = |number, event| {
+            events.push(json!({
+                "seq": events.len() + 1, "event": event, "operation_id": ORDER_ID, "attempt": number,
+            }));
+        };
+        for (index, attempt) in self.attempts.iter().enumerate() {
+            let number = index + 1;
+            if index > 0 {
+                add(number, "redelivered");
+            }
+            if let Some(delta) = attempt.delta {
+                add(
+                    number,
+                    if delta == 1 {
+                        "committed"
+                    } else {
+                        "deduplicated"
+                    },
+                );
+            }
+            if attempt.crashed {
+                add(number, "worker_crashed");
+            }
+        }
+        (!events.is_empty()).then(|| {
+            json!({
+                "schema_version": 1, "kind": "failure_trace", "artifact_id": id, "run_id": run,
+                "producer": "ackcident", "payload": {"events": events},
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_recorder_preserves_the_observed_attempt()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first =
+            br#"{"type":"attempt","attempt":1,"outcome":"committed","delta":1,"crashed":true}"#;
+        let journal = [first.as_slice(), b"\n{\"type\":\"finished\""].concat();
+        let observed = Observation::decode(&journal, Scenario::WorkerCrashAfterCommit, false);
+        assert_eq!(observed.attempt_count(), 1);
+        assert!(!observed.complete);
+        let history = serde_json::to_vec(&observed.history("run_test", "history_test"))?;
+        let (_, verdict) = alchemy_contracts::check_history_envelope(&history)?;
+        assert_eq!(
+            (verdict.verdict, verdict.reason),
+            ("inconclusive", "incomplete_history")
+        );
+        let trace = observed
+            .trace("run_test", "trace_test")
+            .ok_or("missing trace")?;
+        alchemy_contracts::check_failure_trace_envelope(&serde_json::to_vec(&trace)?)?;
+        assert_eq!(trace["payload"]["events"][0]["event"], "committed");
+        assert_eq!(trace["payload"]["events"][1]["event"], "worker_crashed");
+        Ok(())
+    }
+}

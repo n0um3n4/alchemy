@@ -11,8 +11,8 @@ workspace = true
 
 [dependencies]
 alchemy-contracts = { path = "../../crates/alchemy-contracts" }
+alchemy-mcp = { path = "../../crates/alchemy-mcp" }
 alchemy-request-ledger-probe = { path = "../request-ledger" }
-getrandom = "=0.4.4"
 rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io"] }
 serde = "1"
 serde_json = "1"

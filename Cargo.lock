@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "ackcident"
+version = "0.0.1"
+dependencies = [
+ "alchemy-artifact-store-probe",
+ "alchemy-contracts",
+ "alchemy-mcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "alchemy-artifact-store-probe"
 version = "0.0.1"
 dependencies = [
@@ -22,6 +36,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "alchemy-mcp"
+version = "0.0.1"
+dependencies = [
+ "alchemy-contracts",
+ "getrandom",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "alchemy-request-ledger-probe"
 version = "0.0.1"
 dependencies = [
@@ -37,8 +63,8 @@ name = "alchemy-stdio-probe"
 version = "0.0.1"
 dependencies = [
  "alchemy-contracts",
+ "alchemy-mcp",
  "alchemy-request-ledger-probe",
- "getrandom",
  "rmcp",
  "serde",
  "serde_json",

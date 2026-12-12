@@ -1,32 +1,27 @@
-use alchemy_contracts::tool_failure::{FailureCode, ToolFailure};
+use alchemy_contracts::tool_failure::FailureCode;
+use alchemy_mcp::{SUPPORTED_VERSIONS, serve_stdio, tool_failure, valid_id};
 use alchemy_request_ledger_probe::Admission;
 use reservation::ReservationProbe;
 use rmcp::{
-    ErrorData, RoleServer, ServerHandler, ServiceExt,
+    ErrorData, RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
         ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
         Tool,
     },
-    service::{QuitReason, RequestContext},
-    transport::{async_rw::AsyncRwTransport, stdio_pipes},
+    service::RequestContext,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{borrow::Cow, io, path::Path, process::ExitCode, time::Duration};
-use strict_input::FrameError;
+use std::{borrow::Cow, path::Path, process::ExitCode, time::Duration};
 use tool_fixtures::ToolFixtures;
 
 mod reservation;
-mod strict_input;
 mod tool_fixtures;
 
 const REVISION: &str = "probe_v1";
 const SLOW_FIXTURE: &str = "test_deadline";
 const REQUEST_DEADLINE: Duration = Duration::from_millis(250);
-const MAX_FRAME_BYTES: usize = 1024 * 1024;
-const VERSIONS: &[ProtocolVersion] =
-    &[ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
 
 enum Probe {
     Echo(Tool),
@@ -93,24 +88,6 @@ fn load_tool(source: &str, description: &'static str) -> serde_json::Result<Tool
         .with_raw_output_schema(output.into()))
 }
 
-fn tool_failure(code: FailureCode) -> Result<CallToolResponse, ErrorData> {
-    let mut correlation = [0; 16];
-    getrandom::fill(&mut correlation)
-        .map_err(|_| ErrorData::internal_error("Could not create a correlation ID", None))?;
-    let failure = ToolFailure::new(code, correlation);
-    let body = serde_json::to_value(&failure)
-        .map_err(|_| ErrorData::internal_error("Could not encode a tool error", None))?;
-    let _ = failure.write_event(&mut io::stderr().lock());
-    Ok(CallToolResult::structured_error(body).into())
-}
-
-fn valid_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
 impl ServerHandler for Probe {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
@@ -119,7 +96,7 @@ impl ServerHandler for Probe {
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        Cow::Borrowed(VERSIONS)
+        Cow::Borrowed(SUPPORTED_VERSIONS)
     }
 
     async fn list_tools(
@@ -200,40 +177,5 @@ async fn main() -> ExitCode {
         eprintln!("probe_start_failed");
         return ExitCode::FAILURE;
     };
-    let (reader, writer) = stdio_pipes();
-    let (sdk_input, filter_output) = tokio::io::duplex(8192);
-    let transport =
-        AsyncRwTransport::new(sdk_input, writer).with_max_line_length(MAX_FRAME_BYTES + 1);
-    let server = async {
-        match probe.serve(transport).await {
-            Ok(service) => match service.waiting().await {
-                Ok(QuitReason::Closed | QuitReason::Cancelled) => ExitCode::SUCCESS,
-                _ => {
-                    eprintln!("probe_transport_failed");
-                    ExitCode::FAILURE
-                }
-            },
-            Err(_) => {
-                eprintln!("probe_start_failed");
-                ExitCode::FAILURE
-            }
-        }
-    };
-
-    tokio::pin!(server);
-    tokio::select! {
-        // Report a filter failure before the SDK observes closure of the pipe.
-        biased;
-        result = strict_input::forward(reader, filter_output, MAX_FRAME_BYTES) => match result {
-            Ok(()) => server.await,
-            Err(error) => {
-                match error {
-                    FrameError::Oversized => eprintln!("probe_invalid_frame"),
-                    FrameError::Transport => eprintln!("probe_transport_failed"),
-                }
-                ExitCode::FAILURE
-            },
-        },
-        result = &mut server => result,
-    }
+    serve_stdio(probe, "probe").await
 }
