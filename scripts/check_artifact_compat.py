@@ -2,14 +2,33 @@
 
 import argparse
 from copy import deepcopy
+from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 
 from agent_run_vectors import agent_run_envelopes
 from demo import ROOT, fixtures
 from entropy_vectors import git_diff_envelopes, impact_report_envelopes
 from incident_report_vectors import incident_report_envelopes
+
+
+HISTORY_REJECTIONS = (
+    b"invalid_history\n", b"unsupported_model_or_count\n", b"invalid_operation\n", b"invalid_effect\n",
+)
+REJECTIONS = {
+    "history-payload": HISTORY_REJECTIONS,
+    "history": (b"invalid_history_envelope\n", *HISTORY_REJECTIONS),
+    "verdict": (b"invalid_verdict_envelope\n", b"invalid_verdict\n"),
+    "failure_trace": (b"invalid_trace\n",),
+    "incident_report": (b"invalid_incident_report\n",),
+    "git_diff": (b"invalid_git_diff\n",),
+    "impact_report": (b"invalid_impact_report\n",),
+    "agent_run": (b"invalid_agent_run\n",),
+}
+ELIXIR_OUTCOMES = {b"accept": "accepted", b"reject": "rejected"}
 
 
 def history_payloads():
@@ -310,11 +329,23 @@ def failure_trace_envelopes():
     yield "envelope-over-size-limit", False, encoded.ljust(1_048_577)
 
 
-def compare(label, mode, rust_command, cases):
+def observe_rust(result, mode):
+    if result.returncode == 0 and result.stdout == b"accept\n" and not result.stderr:
+        return "accepted"
+    if result.returncode == 1 and not result.stdout and result.stderr in (b"too_large\n", *REJECTIONS[mode]):
+        return "rejected"
+    return "invalid_response"
+
+
+def compare(label, mode, adapter, cases):
     valid = sum(accepted for _, accepted, _ in cases)
     rejected = len(cases) - valid
     if min(valid, rejected) < 25:
         raise SystemExit(f"{label} requires at least 25 accepted and 25 rejected vectors")
+    if len({name for name, _, _ in cases}) != len(cases):
+        raise SystemExit(f"{label} contains duplicate vector names")
+    if any(b"\n" in data for _, _, data in cases):
+        raise SystemExit(f"{label} contains a vector that crosses the line framing")
 
     elixir = subprocess.run(
         ["mix", "run", "--no-compile", "artifact_compat.exs", mode], cwd=ROOT / "elixir",
@@ -325,22 +356,60 @@ def compare(label, mode, rust_command, cases):
     if elixir.stderr or len(statuses) != len(cases):
         raise SystemExit("Elixir compatibility driver returned an invalid transcript")
 
-    failures = []
+    vectors = {}
     for (name, accepted, data), status in zip(cases, statuses, strict=True):
-        rust = subprocess.run(rust_command, input=data, capture_output=True, timeout=5)
-        accept_output = bool(rust.stdout) if mode == "history-payload" else rust.stdout == b"accept\n"
-        rust_matches = (
-            rust.returncode == 0 and accept_output and not rust.stderr
-            if accepted
-            else rust.returncode == 1 and not rust.stdout and bool(rust.stderr)
-        )
-        elixir_matches = status == (b"accept" if accepted else b"reject")
-        if not (rust_matches and elixir_matches):
-            failures.append(f"{name} (expected {'accept' if accepted else 'reject'}, "
-                            f"Rust exit {rust.returncode}, Elixir status {status!r})")
+        rust = subprocess.run([adapter, mode], input=data, capture_output=True, timeout=5)
+        vectors[name] = {
+            "input_sha256": sha256(data).hexdigest(),
+            "expected": "accepted" if accepted else "rejected",
+            "rust": observe_rust(rust, mode),
+            "elixir": ELIXIR_OUTCOMES.get(status, "invalid_response"),
+        }
+
+    failures = [
+        f"{name} (expected {row['expected']}, Rust {row['rust']}, Elixir {row['elixir']})"
+        for name, row in vectors.items() if row["rust"] != row["expected"] or row["elixir"] != row["expected"]
+    ]
     if failures:
-        raise SystemExit(f"{label} compatibility failures:\n" + "\n".join(failures))
-    print(f"M1.3 {label}: Rust and Elixir matched {valid} accepted and {rejected} rejected vectors.")
+        print(f"{label} compatibility failures:\n" + "\n".join(failures), file=sys.stderr)
+    else:
+        print(f"M1.3 {label}: Rust and Elixir matched {valid} accepted and {rejected} rejected vectors.")
+    return {
+        "expected_accepted": valid,
+        "expected_rejected": rejected,
+        "mismatches": len(failures),
+        "vectors": vectors,
+    }
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def write_report(path, adapter, checks):
+    source = None
+    if (ROOT / ".git").exists():
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, cwd=ROOT).strip()
+        changes = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)
+        source = {"revision": revision, "clean": not changes}
+
+    report = {
+        "report_version": 1,
+        "artifact_profile": "duplication_v1",
+        "source": source,
+        "schema_sha256": digest(ROOT / "contracts/v1/duplication.schema.json"),
+        "rust_adapter_sha256": digest(adapter),
+        "rust_version": subprocess.check_output(["rustc", "--version"], text=True, cwd=ROOT).strip(),
+        "elixir_version": subprocess.check_output(["elixir", "--version"], text=True, cwd=ROOT).strip(),
+        "passed": all(check["mismatches"] == 0 for check in checks.values()),
+        "checks": checks,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        pending = Path(directory) / path.name
+        pending.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf8")
+        pending.replace(path)
 
 
 def main():
@@ -349,31 +418,32 @@ def main():
         "kind", choices=("history", "verdict", "failure_trace", "incident_report", "entropy", "agent_run"),
         nargs="?",
     )
-    kind = parser.parse_args().kind
+    parser.add_argument("--report", type=Path, help="Write observations to a JSON report")
+    args = parser.parse_args()
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT,
     )
-    debug = Path(json.loads(metadata)["target_directory"]) / "debug"
-    adapter = debug / "examples/artifact_compat"
-    if kind in (None, "history"):
-        cases = list(history_payloads())
-        compare("history payload", "history-payload", [debug / "alchemy-contracts"], cases)
-        compare("history envelope", "history", [adapter, "history"], list(history_envelopes(cases)))
-    if kind in (None, "verdict"):
-        compare("verdict envelope", "verdict", [adapter, "verdict"], list(verdict_envelopes()))
-    if kind in (None, "failure_trace"):
-        compare("failure trace envelope", "failure_trace", [adapter, "failure_trace"],
-                list(failure_trace_envelopes()))
-    if kind in (None, "incident_report"):
-        compare("incident report envelope", "incident_report", [adapter, "incident_report"],
-                list(incident_report_envelopes()))
-    if kind in (None, "entropy"):
-        compare("Git diff envelope", "git_diff", [adapter, "git_diff"], list(git_diff_envelopes()))
-        compare("impact report envelope", "impact_report", [adapter, "impact_report"],
-                list(impact_report_envelopes()))
-    if kind in (None, "agent_run"):
-        compare("agent run envelope", "agent_run", [adapter, "agent_run"], list(agent_run_envelopes()))
+    adapter = Path(json.loads(metadata)["target_directory"]) / "debug/examples/artifact_compat"
+    checks = {}
+    if args.kind in (None, "history"):
+        history = list(history_payloads())
+        checks["history-payload"] = compare("history payload", "history-payload", adapter, history)
+        checks["history"] = compare("history envelope", "history", adapter, list(history_envelopes(history)))
+    for group, mode, label, vectors in (
+        ("verdict", "verdict", "verdict envelope", verdict_envelopes),
+        ("failure_trace", "failure_trace", "failure trace envelope", failure_trace_envelopes),
+        ("incident_report", "incident_report", "incident report envelope", incident_report_envelopes),
+        ("entropy", "git_diff", "Git diff envelope", git_diff_envelopes),
+        ("entropy", "impact_report", "impact report envelope", impact_report_envelopes),
+        ("agent_run", "agent_run", "agent run envelope", agent_run_envelopes),
+    ):
+        if args.kind in (None, group):
+            checks[mode] = compare(label, mode, adapter, list(vectors()))
+    if args.report is not None:
+        write_report(args.report, adapter, checks)
+        print(f"Wrote artifact compatibility report to {args.report}.")
+    return 1 if any(check["mismatches"] for check in checks.values()) else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

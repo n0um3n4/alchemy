@@ -1,5 +1,5 @@
 use alchemy_contracts::{
-    check_agent_run_envelope, check_failure_trace_envelope, check_git_diff_envelope,
+    check, check_agent_run_envelope, check_failure_trace_envelope, check_git_diff_envelope,
     check_history_envelope, check_impact_report_envelope, check_incident_report_envelope,
     check_verdict_envelope,
 };
@@ -15,6 +15,7 @@ fn main() -> ExitCode {
         .read_to_end(&mut bytes)
         .map_err(|_| "read_failed")
         .and_then(|_| match kind.as_deref() {
+            Some("history-payload") => check(&bytes).map(drop),
             Some("history") => check_history_envelope(&bytes).map(drop),
             Some("verdict") => check_verdict_envelope(&bytes).map(drop),
             Some("failure_trace") => check_failure_trace_envelope(&bytes),
