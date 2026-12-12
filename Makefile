@@ -92,6 +92,11 @@ test-ack-limits: ## Check the ACKcident burst, worker timeout, and recorder limi
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ack_limits.py
 
+.PHONY: test-ack-diagnostics
+test-ack-diagnostics: build-ack-lab ## Mutate disposable ledger and recorder evidence and verify run counters
+	cargo build --locked -p ackcident
+	$(PYTHON) scripts/test_ack_diagnostics.py
+
 test-ackcident: build-ack-lab ## Exercise the ACKcident CLI and MCP server
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ackcident.py --output dist/ack-1-wire.json

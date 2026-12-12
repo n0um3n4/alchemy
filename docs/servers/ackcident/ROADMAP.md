@@ -35,8 +35,9 @@ Read the [suite roadmap](../../../ROADMAP.md), [protocol proposal](RFC.md) and [
 - [x] **ACK-2.3** As a platform engineer, I can restrict the load a client may create.
   - Enforce worker, runtime, storage and concurrency caps. Flood with 100 launches at a fixed admission barrier, accept no more than four and reject the rest promptly. Verify duplicate request keys consume one slot and blocked starts leave no lease.
   - `make test-ack-limits` records busy responses on a 100-request burst, fills and drains the four durable slots, and exercises worker size, recording, deadline and journal limits in `dist/ack-2-limits.json`.
-- [ ] **ACK-2.4** As a maintainer, I can detect an instrumentation bug independently of a worker bug.
+- [x] **ACK-2.4** As a maintainer, I can detect an instrumentation bug independently of a worker bug.
   - Mutate the simulator to skip the ledger write, duplicate a barrier and swap two event numbers. Pin tests showing each failure. Preserve bounded counters for reconciliation errors, unexpected retries, active leases and cleanup failures.
+  - `make test-ack-diagnostics` verifies the physical effect count independently of the audit, rejects duplicate and swapped recorder records, and checks the aggregate counters in `dist/ack-2-diagnostics.json`.
 
 Demonstrate reduction and export before leaving beta. Remove the unnecessary pre-commit crash from the composite fixture. Replay the minimized case against both workers and show that the exported regression catches a deliberately reverted fix. Reject a modified fixture digest.
 

@@ -32,12 +32,14 @@ pipe ties its lifetime to the controller. On restart, the successor records
 unfinished work as failed or cancelled and retains its available evidence.
 Use a fresh run ID and request key for another experiment.
 
-Journal schema 1 migrates the prior tables atomically, preserving run IDs,
+Journal schema 2 migrates schemas 0 and 1 atomically, preserving run IDs,
 recipes and evidence handles. Stop the controller and back up its state
 directory before upgrading. Restore the backed-up directory together with
 the previous controller and worker when rolling back across journal schemas.
 `make test-ack-control` records recovery and cancellation in
 `dist/ack-2-control.json`.
+
+Use `ackcident metrics STATE WORKSPACE` for counts from the bounded run journal. It reports active leases and runs with a recorded reconciliation error, unexpected retry or cleanup failure. `make test-ack-diagnostics` independently removes a ledger effect after insertion, reorders or duplicates recorder frames, and checks that the affected runs stay incomplete. It writes `dist/ack-2-diagnostics.json`.
 
 Run `make test-ackcident` after fetching the locked lab dependencies. It launches a separate socket-only PostgreSQL cluster for each protocol revision. The harness checks discovery, unavailable adapters, input validation before admission, retries, changed-input conflicts, actual ledger counts, scoped status and unknown outcomes. It binds the two accepted attempt records to the checked-in expected history and trace. Review the wire exchanges and counts in `dist/ack-1-wire.json`. [Expected history](../../examples/duplication/art_history.json) · [Expected trace](../../examples/duplication/art_source.json) · [Wire harness](../../scripts/test_ackcident.py)
 

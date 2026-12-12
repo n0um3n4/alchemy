@@ -189,14 +189,25 @@ def check_journal_versions(executable, work):
         "history_id": "history_0", "trace_id": "trace_0",
     }
     with closing(sqlite3.connect(journal)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        connection.execute("DROP TABLE run_diagnostics")
+        connection.execute("PRAGMA user_version = 1")
+        connection.execute("UPDATE runs SET state = 'cancelled', cancel_requested = 1, failure_code = 'cancelled'")
+        connection.execute("INSERT INTO run_recipes VALUES ('lab', 'legacy', X'7b7d')")
+        connection.commit()
+    upgraded = subprocess.run(command, capture_output=True, check=True, timeout=5)
+    assert json.loads(upgraded.stdout)["state"] == "cancelled"
+    with closing(sqlite3.connect(journal)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("SELECT cancel_requested, failure_code FROM runs").fetchone() == (1, "cancelled")
+        assert connection.execute("SELECT recipe FROM run_recipes").fetchone() == (b"{}",)
         connection.execute("PRAGMA user_version = 99")
     before = journal.read_bytes()
     future = subprocess.run(command, capture_output=True, timeout=5)
     assert future.returncode == 1 and not future.stdout
     assert json.loads(future.stderr)["code"] == "unsupported_schema"
     assert journal.read_bytes() == before
-    return {"legacy_schema_read": True, "future_schema": "unsupported_schema"}
+    return {"legacy_schema_read": True, "schema_one_migrated": True, "future_schema": "unsupported_schema"}
 
 
 async def main(output):
