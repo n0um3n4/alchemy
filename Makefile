@@ -70,7 +70,7 @@ test-probe: ## Exercise the test-only MCP probes after fetching probes/elixir de
 	$(PYTHON) probes/check_stdio.py
 	cargo test --locked -p alchemy-stdio-probe --test sdk_client -- --include-ignored
 
-test-tool-contracts: ## Validate the proposed MCP input schemas and synthetic calls
+test-tool-contracts: ## Validate the proposed MCP tool schemas and synthetic examples
 	$(PYTHON) scripts/check_tool_contracts.py
 
 build-artifact-compat: build
