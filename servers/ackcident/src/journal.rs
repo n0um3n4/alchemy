@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::recipe::Recipe;
 
 const CAPACITY: u32 = 1024;
+const ACTIVE_CAPACITY: u32 = 4;
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SCHEMA: u32 = 1;
 
@@ -101,14 +102,14 @@ impl Journal {
             return Ok(Admission::Replay(record));
         }
         let recipe = recipe.ok_or(FailureCode::UnavailableReference)?;
-        let (count, occupied): (u32, bool) = tx
+        let (count, active): (u32, u32) = tx
             .query_row(
-                "SELECT COUNT(*), EXISTS(SELECT 1 FROM runs WHERE ended_at IS NULL) FROM runs",
+                "SELECT COUNT(*), COUNT(*) - COUNT(ended_at) FROM runs",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(failure)?;
-        if occupied || count >= CAPACITY {
+        if active >= ACTIVE_CAPACITY || count >= CAPACITY {
             return Err(FailureCode::Busy);
         }
         let id = alchemy_mcp::opaque_id()?;
@@ -230,14 +231,21 @@ impl Journal {
         Ok(())
     }
 
-    pub fn finish(&self, workspace: &str, run: &Run, now: i64) -> Result<(), FailureCode> {
+    pub fn finish(
+        &self,
+        workspace: &str,
+        run: &Run,
+        now: i64,
+        deadline: bool,
+    ) -> Result<(), FailureCode> {
         let changed = self.conn.execute(
             "UPDATE runs SET state = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE ?1 END,
                 attempt_count = ?2, history_id = ?3, trace_id = ?4, ended_at = ?5,
                 failure_code = CASE WHEN cancel_requested = 1 THEN 'cancelled'
+                                    WHEN ?1 = 'failed' AND ?8 THEN 'deadline'
                                     WHEN ?1 = 'failed' THEN 'needs_review' END
              WHERE workspace = ?6 AND run_id = ?7 AND state = 'reconciling'",
-            params![run.state, run.attempt_count, run.history_id, run.trace_id, now, workspace, run.run_id],
+            params![run.state, run.attempt_count, run.history_id, run.trace_id, now, workspace, run.run_id, deadline],
         ).map_err(failure)?;
         if changed != 1 {
             return Err(FailureCode::UnavailableReference);

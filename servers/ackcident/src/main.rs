@@ -306,7 +306,7 @@ impl Coordinator {
         if observation.complete && run.history_id.is_some() && run.trace_id.is_some() {
             run.state = "completed".into();
         }
-        journal.finish(&self.workspace, &run, timestamp)
+        journal.finish(&self.workspace, &run, timestamp, observation.deadline)
     }
 
     fn journal(&self) -> Result<Journal, FailureCode> {

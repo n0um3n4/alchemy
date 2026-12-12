@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::Read,
+    io::{self, Read},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{ExitStatus, Stdio},
@@ -10,6 +10,7 @@ use std::{
 use alchemy_contracts::tool_failure::FailureCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -87,6 +88,12 @@ pub struct Lab {
     rabbit_port: Option<u16>,
 }
 
+enum Termination {
+    Exited(ExitStatus),
+    Interrupted,
+    Deadline,
+}
+
 impl Lab {
     pub fn configured(
         worker: PathBuf,
@@ -103,6 +110,7 @@ impl Lab {
             .map_err(|_| FailureCode::UnavailableReference)?;
         if !worker_meta.is_file()
             || worker_meta.permissions().mode() & 0o111 == 0
+            || worker_meta.len() > WORKER_CAP
             || !socket_meta.is_dir()
             || socket_meta.permissions().mode() & 0o077 != 0
         {
@@ -127,14 +135,22 @@ impl Lab {
             return Err(FailureCode::UnavailableReference);
         }
         let file = fs::File::open(&self.worker).map_err(|_| FailureCode::UnavailableReference)?;
-        let mut worker = Vec::new();
-        file.take(WORKER_CAP + 1)
-            .read_to_end(&mut worker)
-            .map_err(|_| FailureCode::UnavailableReference)?;
-        if worker.len() as u64 > WORKER_CAP {
+        let mut file = file.take(WORKER_CAP + 1);
+        let mut digest = Sha256::new();
+        let mut buffer = [0; 16 * 1024];
+        loop {
+            let size = file
+                .read(&mut buffer)
+                .map_err(|_| FailureCode::UnavailableReference)?;
+            if size == 0 {
+                break;
+            }
+            digest.update(&buffer[..size]);
+        }
+        if file.limit() == 0 {
             return Err(FailureCode::UnavailableReference);
         }
-        Ok(crate::recipe::digest(&worker))
+        Ok(crate::recipe::digest_hex(digest.finalize().into()))
     }
 
     pub async fn run(
@@ -147,16 +163,18 @@ impl Lab {
     ) -> Observation {
         let mut journal = Vec::new();
         let status = if cancelled() {
-            None
+            Termination::Interrupted
         } else {
             self.collect(id, scenario, variant, backend, &mut journal, cancelled)
                 .await
         };
-        Observation::decode(
+        let mut observation = Observation::decode(
             &journal,
             scenario,
-            status.is_some_and(|status| status.success()),
-        )
+            matches!(status, Termination::Exited(status) if status.success()),
+        );
+        observation.deadline = matches!(status, Termination::Deadline);
+        observation
     }
 
     async fn collect(
@@ -167,7 +185,7 @@ impl Lab {
         backend: Backend,
         journal: &mut Vec<u8>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Option<ExitStatus> {
+    ) -> Termination {
         let mut command = Command::new(&self.worker);
         command
             .env_clear()
@@ -176,6 +194,7 @@ impl Lab {
                 std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
             )
             .env("LC_ALL", "C.UTF-8")
+            .env("ERL_FLAGS", "+S 2:2 +SDcpu 1 +SDio 1 +A 2")
             .arg("--lease-stdin")
             .arg(&self.socket)
             .args([id, scenario.name(), variant])
@@ -184,15 +203,26 @@ impl Lab {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         if backend == Backend::Rabbitmq {
-            command.arg("rabbitmq").arg(self.rabbit_port?.to_string());
+            let Some(port) = self.rabbit_port else {
+                return Termination::Interrupted;
+            };
+            command.arg("rabbitmq").arg(port.to_string());
         }
-        let mut child = command.spawn().ok()?;
-        let mut lease = child.stdin.take()?;
-        let mut stdout = child.stdout.take()?.take(JOURNAL_CAP as u64 + 1);
+        let Ok(mut child) = command.spawn() else {
+            return Termination::Interrupted;
+        };
+        let (Some(mut lease), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill().await;
+            return Termination::Interrupted;
+        };
+        let mut stdout = stdout.take(JOURNAL_CAP as u64 + 1);
         let work = timeout(Duration::from_millis(DEADLINE_MS), async {
             lease.write_all(&[1]).await?;
             stdout.read_to_end(journal).await?;
-            child.wait().await
+            if journal.len() > JOURNAL_CAP {
+                return Ok::<_, io::Error>(Termination::Interrupted);
+            }
+            child.wait().await.map(Termination::Exited)
         });
         let stop = async {
             let mut check = interval(Duration::from_millis(25));
@@ -205,10 +235,14 @@ impl Lab {
         };
         let status = tokio::select! {
             biased;
-            _ = stop => None,
-            result = work => result.ok().and_then(Result::ok),
+            _ = stop => Termination::Interrupted,
+            result = work => match result {
+                Ok(Ok(status)) => status,
+                Ok(Err(_)) => Termination::Interrupted,
+                Err(_) => Termination::Deadline,
+            },
         };
-        if status.is_none() {
+        if !matches!(status, Termination::Exited(_)) {
             drop(lease);
             let _ = child.kill().await;
         }
@@ -247,6 +281,7 @@ struct Attempt {
 pub struct Observation {
     attempts: Vec<Attempt>,
     pub complete: bool,
+    pub deadline: bool,
 }
 
 impl Observation {
@@ -297,7 +332,11 @@ impl Observation {
                 .enumerate()
                 .all(|(index, attempt)| attempt.outcome == scenario.expected_outcome(index + 1))
             && (scenario == Scenario::NoFault || attempts[0].crashed);
-        Self { attempts, complete }
+        Self {
+            attempts,
+            complete,
+            deadline: false,
+        }
     }
 
     pub fn attempt_count(&self) -> usize {
