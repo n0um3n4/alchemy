@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 
 from demo import ROOT, fixtures
+from entropy_vectors import git_diff_envelopes, impact_report_envelopes
 from incident_report_vectors import incident_report_envelopes
 
 
@@ -343,7 +344,8 @@ def compare(label, mode, rust_command, cases):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("history", "verdict", "failure_trace", "incident_report"), nargs="?")
+    parser.add_argument("kind", choices=("history", "verdict", "failure_trace", "incident_report", "entropy"),
+                        nargs="?")
     kind = parser.parse_args().kind
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT,
@@ -362,6 +364,10 @@ def main():
     if kind in (None, "incident_report"):
         compare("incident report envelope", "incident_report", [adapter, "incident_report"],
                 list(incident_report_envelopes()))
+    if kind in (None, "entropy"):
+        compare("Git diff envelope", "git_diff", [adapter, "git_diff"], list(git_diff_envelopes()))
+        compare("impact report envelope", "impact_report", [adapter, "impact_report"],
+                list(impact_report_envelopes()))
 
 
 if __name__ == "__main__":
