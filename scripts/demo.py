@@ -2,11 +2,18 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "examples" / "duplication"
+SENTINEL = b"alchemy_m0_3_dummy_secret"
+SECRET_SHAPES = re.compile(
+    rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
+    rb"|\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"
+    rb"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
+)
 
 
 def require(condition, message):
@@ -14,11 +21,31 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def scan(data, label):
+    require(SENTINEL not in data and not SECRET_SHAPES.search(data), f"Secret-shaped value in {label}")
+
+
+def checked_json(data, label):
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs), f"Duplicate JSON field in {label}")
+        return fields
+
+    scan(data, label)
+    try:
+        value = json.loads(data.decode("utf8"), object_pairs_hook=unique_fields)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError(f"Invalid JSON in {label}") from None
+    scan(json.dumps(value).encode("utf8"), label)
+    return value
+
+
 def fixtures():
     entries = {}
     for path in sorted(FIXTURES.glob("*.json")):
-        obj = json.loads(path.read_text(encoding="utf8"))
-        require(path.stem == obj["artifact_id"], f"wrong artifact name in {path.name}")
+        obj = checked_json(path.read_bytes(), path.name)
+        require(isinstance(obj, dict), f"Expected an artifact object in {path.name}")
+        require(path.stem == obj.get("artifact_id"), f"wrong artifact name in {path.name}")
         entries[path.stem] = obj
     return entries
 
@@ -56,9 +83,12 @@ def validate(entries):
 
 
 def invoke(cmd, cwd, data):
-    raw = subprocess.run(cmd, cwd=cwd, input=json.dumps(data).encode(), stdout=subprocess.PIPE,
-                         check=True, timeout=30, env={**os.environ, "MIX_ENV": "test"}).stdout
-    return json.loads(raw)
+    result = subprocess.run(cmd, cwd=cwd, input=json.dumps(data).encode(), capture_output=True,
+                            timeout=30, env={**os.environ, "MIX_ENV": "test"})
+    tool = cmd[0]
+    scan(result.stderr, f"{tool} stderr")
+    require(result.returncode == 0, f"{tool} demo failed with exit {result.returncode}")
+    return checked_json(result.stdout, f"{tool} stdout")
 
 
 def demo():
@@ -79,9 +109,12 @@ def demo():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--validate"]:
-        entries = fixtures()
-        validate(entries)
-        print(f"Validated {len(entries)} artifacts, provenance and fixture expectations.")
-    else:
-        demo()
+    try:
+        if sys.argv[1:] == ["--validate"]:
+            entries = fixtures()
+            validate(entries)
+            print(f"Validated {len(entries)} artifacts, provenance and fixture expectations.")
+        else:
+            demo()
+    except ValueError as error:
+        sys.exit(str(error))

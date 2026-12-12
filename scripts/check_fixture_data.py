@@ -2,30 +2,16 @@
 
 import argparse
 import json
-import re
 import subprocess
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
-from demo import FIXTURES, ROOT, fixtures
-
-
-SENTINEL = b"alchemy_m0_3_dummy_secret"
-SECRET_SHAPES = re.compile(
-    rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
-    rb"|\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82})\b"
-    rb"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
-)
-
-
-def scan(data, label):
-    if SENTINEL in data or SECRET_SHAPES.search(data):
-        raise ValueError(f"Secret-shaped value in {label}")
+from demo import FIXTURES, ROOT, SENTINEL, checked_json, fixtures, scan
 
 
 def verify_scan():
     for path in sorted(FIXTURES.glob("*.json")):
-        scan(path.read_bytes(), path.name)
+        checked_json(path.read_bytes(), path.name)
     with TemporaryDirectory(prefix="alchemy-sentinel-") as directory:
         log = Path(directory) / "synthetic.log"
         log.write_bytes(b"deliberate negative control: " + SENTINEL)

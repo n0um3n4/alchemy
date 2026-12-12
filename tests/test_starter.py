@@ -6,13 +6,22 @@ from hashlib import sha256
 from io import StringIO
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from scripts import demo, plan
 
 
 class ContractTest(unittest.TestCase):
+    def test_demo_rejects_marked_diagnostic_on_success(self):
+        result = CompletedProcess(["fixture"], 0, stdout=b"{}", stderr=demo.SENTINEL + b"\n")
+        with patch.object(demo.subprocess, "run", return_value=result) as process:
+            with self.assertRaisesRegex(ValueError, "Secret-shaped value in fixture stderr"):
+                demo.invoke(["fixture"], demo.ROOT, {})
+        self.assertTrue(process.call_args.kwargs["capture_output"])
+
     def test_goldens_and_provenance(self):
         self.assertEqual(len(demo.fixtures()), 12)
         demo.validate(demo.fixtures())

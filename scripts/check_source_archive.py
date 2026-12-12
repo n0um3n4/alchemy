@@ -6,8 +6,7 @@ from pathlib import PurePosixPath
 import subprocess
 import tarfile
 
-from check_fixture_data import scan
-from demo import ROOT
+from demo import ROOT, checked_json
 
 
 CACHE_DIRS = {"target", "_build", ".venv", "__pycache__", "dist", ".cache", ".local"}
@@ -31,7 +30,7 @@ def audit_archive():
                 raise SystemExit(f"Unexpected source archive entry: {path}")
             if path.parts[:2] == ("examples", "duplication") and path.suffix == ".json":
                 with archive.extractfile(member) as fixture:
-                    scan(fixture.read(), str(path))
+                    checked_json(fixture.read(), str(path))
     print(f"Source archive {revision}: {len(files)} files audited")
 
 
