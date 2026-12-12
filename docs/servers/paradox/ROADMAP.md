@@ -10,14 +10,16 @@ Read the [suite roadmap](../../../ROADMAP.md), [model contract](RFC.md) and [dec
 
 **M2 entry** requires the M1 envelope, approved history examples, scoped artifact reader and shared stdio test harness. Use a pure Rust library with no MCP, network or database dependencies in its decision path.
 
-- [ ] **PAR-1.1** As a fixture author, I can discover why an input is invalid before analysis starts.
+- [x] **PAR-1.1** As a fixture author, I can discover why an input is invalid before analysis starts.
   - Publish schemas and semantic validation for interval order, action, result domain and ID uniqueness. Test mismatched model tags, conflicting attempt IDs, unsafe integers, same-client overlap, invalid outcomes and unsupported versions. Assert predictable error codes and zero verdict writes for all malformed inputs.
-- [ ] **PAR-1.2** As a queue developer, I can distinguish two deliveries from two durable effects.
+- [x] **PAR-1.2** As a queue developer, I can distinguish two deliveries from two durable effects.
   - Test a deduplicated retry, two committed effects, an abort, two independent orders, a missing ending and an unresolved operation. Include a history containing both an unrelated unknown and a confirmed duplicate. Assert the exact verdict, reason and witness for each.
-- [ ] **PAR-1.3** As a reviewer, I can recover the evidence behind an MCP response.
+- [x] **PAR-1.3** As a reviewer, I can recover the evidence behind an MCP response.
   - Ship check and explain tools backed by the same library as the CLI. Compare all three verdict classes across interfaces. Verify that each witness resolves inside its input and that a revoked read grant prevents subsequent explanation.
 
 **Exit** requires a checked-in synthetic corpus with independently specified expected answers. Pin the case of zero effects as satisfying the at-most-once property. The experiment runner must test eventual completion separately.
+
+Run `make test-paradox` for the [seven-case corpus](../../../examples/paradox/reservation-cases.json), malformed imports, CLI and stdio parity, witness verification, and grant revocation. The [operator guide](../../../servers/paradox/README.md) describes the evidence and live handoff.
 
 ## PAR-2 Beta with a bounded single-register search
 

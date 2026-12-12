@@ -75,7 +75,7 @@ async def finished(wire, meta, last_request, run_id):
         await asyncio.sleep(0.05)
 
 
-async def check_version(executable, version):
+async def check_version(executable, version, examine=None):
     with TemporaryDirectory(prefix="alchemy-ackcident-") as work, disposable_postgres() as cluster:
         cwd = Path(work).resolve()
         state = cwd / "state"
@@ -143,9 +143,12 @@ async def check_version(executable, version):
             capture_output=True, check=True, cwd=cwd, timeout=5,
         )
         assert json.loads(cli.stdout) == status and not cli.stderr
-        return {"protocol_version": version, "postgresql": cluster.sql("SHOW server_version;"),
-                "disabled": disabled.events, "enabled": wire.events, "history": history,
-                "trace": trace, "database": rows, "unknown_history": partial}
+        evidence = {"protocol_version": version, "postgresql": cluster.sql("SHOW server_version;"),
+                    "disabled": disabled.events, "enabled": wire.events, "history": history,
+                    "trace": trace, "database": rows, "unknown_history": partial}
+        if examine is not None:
+            evidence["paradox"] = await examine(cwd, state, version, history, partial)
+        return evidence
 
 
 async def check(output):

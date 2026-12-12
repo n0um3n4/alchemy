@@ -83,8 +83,9 @@ Entry requires M0. Use the [suite RFCs](docs/INDEX.md) to resolve interface chan
 
 Entry requires M1. Run the five stage-one plans in parallel or in the solo order above.
 
-- [ ] **M2.1** As a reviewer, I can reproduce the original bug through ACK-1 and PAR-1.
+- [x] **M2.1** As a reviewer, I can reproduce the original bug through ACK-1 and PAR-1.
   - Preserve the actual call transcript, raw synthetic database counts and a two-attempt witness. Show that an unknown outcome produces an inconclusive result when no duplicate is proven.
+  - `make test-ack-par` runs the live PostgreSQL handoff on both MCP revisions and writes the calls, independent counts, witness and inconclusive control to `dist/m2-ack-par.json`. [Verification](servers/paradox/README.md)
 - [ ] **M2.2** As a developer, I can install just the server I need.
   - In five fresh sandboxes, run each prototype with its own prerequisites, discover its tools, call one useful tool, handle a bad argument and stop the process. Verify no sibling process is required.
 - [ ] **M2.3** As a project lead, I can tell whether the remaining scope fits the budget.

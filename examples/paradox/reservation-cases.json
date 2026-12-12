@@ -1,0 +1,39 @@
+{
+  "cases": [
+    {
+      "name": "duplicate", "complete": true,
+      "attempts": [["order_1", "committed", 1], ["order_1", "committed", 1]],
+      "expected": ["violated", "duplicate_effect", ["op_1", "op_2"]]
+    },
+    {
+      "name": "deduplicated", "complete": true,
+      "attempts": [["order_1", "committed", 1], ["order_1", "committed", 0]],
+      "expected": ["satisfied", "no_duplicate", []]
+    },
+    {
+      "name": "zero_effects", "complete": true,
+      "attempts": [["order_1", "aborted", 0], ["order_1", "committed", 0]],
+      "expected": ["satisfied", "no_duplicate", []]
+    },
+    {
+      "name": "independent_orders", "complete": true,
+      "attempts": [["order_1", "committed", 1], ["order_2", "committed", 1]],
+      "expected": ["satisfied", "no_duplicate", []]
+    },
+    {
+      "name": "missing_ending", "complete": false,
+      "attempts": [["order_1", "committed", 1]],
+      "expected": ["inconclusive", "incomplete_history", []]
+    },
+    {
+      "name": "unknown", "complete": true,
+      "attempts": [["order_1", "committed", 1], ["order_1", "unknown", null]],
+      "expected": ["inconclusive", "unknown_outcome", []]
+    },
+    {
+      "name": "unknown_with_duplicate", "complete": false,
+      "attempts": [["order_1", "committed", 1], ["order_1", "committed", 1], ["order_2", "unknown", null]],
+      "expected": ["violated", "duplicate_effect", ["op_1", "op_2"]]
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 **Five MCP servers for testing, explaining and coordinating software systems.**  
 [Roadmap](ROADMAP.md) · [Design index](docs/INDEX.md) · [Story backlog](planning/backlog.csv) · [First sprint](docs/engineering/first-sprint.md) · [License](LICENSE)
 
-**Current state** Planning repository with runnable Rust and Elixir reference code. The five MCP servers, their runtime adapters, live labs and production benchmarks are work described by the roadmap. No MCP server is ready to install from this starter.
+**Current state** The experimental ACKcident and Paradox prototypes reproduce one lost acknowledgement and check the durable effects. The other prototype and release tracks follow the roadmap. [ACKcident setup](servers/ackcident/README.md) · [Paradox setup](servers/paradox/README.md)
 
 ## Start with one order
 
