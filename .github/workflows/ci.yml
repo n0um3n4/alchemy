@@ -49,7 +49,7 @@ jobs:
         env:
           MIX_ENV: test
         run: mix deps.get --check-locked
-      - run: make test-ack-lab
+      - run: make test-ack-lab test-ackcident
       - name: Rebuild and verify test failure propagation
         if: github.event_name == 'workflow_dispatch' && inputs.reproduce
         run: |
