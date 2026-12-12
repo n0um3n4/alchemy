@@ -5,6 +5,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod capability;
+pub use capability::{AuthorizedCheck, CapabilityPolicy};
+
 const RETENTION_SECONDS: i64 = 24 * 60 * 60;
 const VERDICT_RETENTION_SECONDS: i64 = 7 * RETENTION_SECONDS;
 const LEASE_SECONDS: i64 = 30;
