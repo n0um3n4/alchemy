@@ -1,6 +1,6 @@
 # Alchemy • Engineering roadmap
 
-**Target release** 1.0.0 · **License** The Unlicense · **Status** planning and executable fixtures · **Primary platform** Linux x86-64
+**Target release** 1.0.0 · **License** The Unlicense · **Status** experimental developer preview · **Primary platform** Linux x86-64
 
 Build five independently installable Model Context Protocol servers. Start with one question a reviewer can reproduce in minutes. Can the same order reserve stock twice if its worker dies just after a database commit? The answer must be verifiable with or without an AI model.
 
@@ -27,21 +27,21 @@ Estimates use focused engineer-weeks of 35 hours and include implementation, rev
 | M0 | Maintainer | Reproducible builds, contributor workflow, evidence policy | 2–3 |
 | M1 | Protocol lead | Compatible transports, registry and contract kit working in both languages | 4–6 |
 | M2 | Five product owners | Five narrow, separately runnable MCP prototypes | 15–25 |
-| M3 | Five product owners | Five betas with bounded failure handling and real adapters | 24–40 |
+| M3 | Five product owners | Five betas with bounded failure handling and real adapters | 26–42 |
 | M4 | Integration lead | One reproducible five-server acceptance suite and compatibility matrix | 4–7 |
 | M5 | Reliability lead | Five qualified release candidates, operational and security drills | 14–22 |
 | M6 | Release lead | Signed production distribution, controlled rollout and support handoff | 3–5 |
-| **Total** | | **Aggregate effort, including all five product tracks** | **66–108** |
+| **Total** | | **Aggregate effort, including all five product tracks** | **68–110** |
 
 One person can fill several roles. Arrange an independent review for security boundaries and final release. Product estimates below are included in M2 and M3. M5 includes per-server qualification and shared work.
 
 | Workstream | Prototype | Beta | Start when |
 |---|---:|---:|---|
-| ACK | 3–5 | 5–8 | M1 plus local lab provisioning design |
+| ACK | 3–5 | 6–9 | M1 plus local lab provisioning design |
 | PAR | 2–4 | 5–8 | M1 plus reviewed history semantics, using fixtures before ACK is live |
 | BBX | 3–5 | 4–7 | M1 plus reviewed trace semantics |
 | ENT | 3–5 | 4–7 | M1 plus immutable source fixture |
-| SYN | 4–6 | 6–10 | M1 plus scheduler and capability policy review |
+| SYN | 4–6 | 7–11 | M1 plus scheduler and capability policy review |
 
 **Solo route.** Ship an early developer preview of ACK-1 + PAR-1 after M1. Show a failing order and preserve its witness. Add BBX-1 to explain what happened, ENT-1 to select the relevant test and SYN-1 to coordinate a bounded workflow. A product may begin its beta after its own prototype passes. M2 and M3 are suite checkpoints, so an unfinished sibling need not idle another team. Reserve M4 for integration across five real processes. A failed candidate blocks the suite release.
 
@@ -88,10 +88,10 @@ Entry requires M1. Run the five stage-one plans in parallel or in the solo order
   - `make test-ack-par` runs the live PostgreSQL handoff on both MCP revisions and writes the calls, independent counts, witness and inconclusive control to `dist/m2-ack-par.json`. [Verification](servers/paradox/README.md)
 - [x] **M2.2** As a developer, I can install just the server I need.
   - In five fresh sandboxes, run each prototype with its own prerequisites, discover its tools, call one useful tool, handle a bad argument and stop the process. Verify no sibling process is required.
-- [ ] **M2.3** As a project lead, I can tell whether the remaining scope fits the budget.
+- [x] **M2.3** As a project lead, I can tell whether the remaining scope fits the budget.
   - Review ACK-1, PAR-1, BBX-1, ENT-1 and SYN-1 evidence. Record effort consumed, top risks, scope changes and revised estimates. Publish a preview clearly labeled experimental.
 
-**Exit** Five prototype transcripts and five independently exercised products. A recorded fixture by itself cannot close this gate.
+**Exit** Five prototype transcripts and five independently exercised products. See the [experimental preview and M2 evidence](docs/engineering/m2-preview.md).
 
 ## M3 Test realistic failure and recovery
 
