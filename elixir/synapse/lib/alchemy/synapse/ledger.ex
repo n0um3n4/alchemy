@@ -8,6 +8,7 @@ defmodule Alchemy.Synapse.Ledger do
   @claim """
   SELECT run_id, input_id, profile, profile_revision, state FROM synapse_runs
   WHERE workspace_id = $1 AND actor_id = $2 AND input_id = ANY($3)
+    AND profile = ANY($4)
     AND deadline_at > clock_timestamp()
     AND (state = 'queued' OR (state = 'running' AND
          COALESCE(lease_expires_at, '-infinity'::timestamptz) <= clock_timestamp()))
@@ -28,9 +29,15 @@ defmodule Alchemy.Synapse.Ledger do
 
   def worker_id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
 
-  def claim(conn, {workspace, actor}, inputs, owner \\ worker_id()) do
+  def claim(
+        conn,
+        {workspace, actor},
+        inputs,
+        owner \\ worker_id(),
+        profiles \\ ["inventory_summary"]
+      ) do
     transaction(conn, fn tx ->
-      case rows(tx, @claim, [workspace, actor, inputs]) do
+      case rows(tx, @claim, [workspace, actor, inputs, profiles]) do
         [[id, input, profile, revision, state]] ->
           with :ok <- recover_claim(tx, id, state) do
             [[generation]] =
@@ -65,15 +72,22 @@ defmodule Alchemy.Synapse.Ledger do
   defp recover_claim(_tx, _id, "queued"), do: :ok
 
   defp recover_claim(tx, id, "running") do
-    case rows(
-           tx,
-           """
-           SELECT task_index FROM synapse_tasks WHERE run_id = $1
-             AND state = 'running' AND attempt_count >= 3 LIMIT 1
-           """,
-           [id]
-         ) do
-      [] ->
+    attempts_used =
+      rows(
+        tx,
+        """
+        SELECT task_index FROM synapse_tasks WHERE run_id = $1
+          AND state = 'running' AND attempt_count >= 3 LIMIT 1
+        """,
+        [id]
+      )
+
+    cond do
+      ambiguous_effect?(tx, id) ->
+        terminal(tx, id, "needs_review")
+        :empty
+
+      attempts_used == [] ->
         rows(
           tx,
           "UPDATE synapse_tasks SET state = 'ready' WHERE run_id = $1 AND state = 'running'",
@@ -82,10 +96,58 @@ defmodule Alchemy.Synapse.Ledger do
 
         event(tx, id, "lease_reclaimed")
 
-      _ ->
+      true ->
         terminal(tx, id, "failed")
         :empty
     end
+  end
+
+  def intent(conn, %{id: id} = claim, step, policy)
+      when policy in [:deduplicated, :unprotected] do
+    key = :crypto.hash(:sha256, "#{id}/#{step}/0") |> Base.encode16(case: :lower)
+
+    active(conn, claim, fn tx ->
+      rows(
+        tx,
+        """
+        INSERT INTO synapse_dispatches (run_id, task_index, operation_key, policy)
+        SELECT $1, $2, $3, $4 FROM synapse_tasks
+        WHERE run_id = $1 AND task_index = $2 AND state = 'running'
+        ON CONFLICT DO NOTHING
+        """,
+        [id, step, key, Atom.to_string(policy)]
+      )
+
+      case rows(
+             tx,
+             """
+             SELECT d.operation_key, t.attempt_count FROM synapse_dispatches d
+             JOIN synapse_tasks t USING (run_id, task_index)
+             WHERE d.run_id = $1 AND d.task_index = $2 AND d.policy = $3 AND NOT d.resolved
+               AND t.state = 'running'
+             """,
+             [id, step, Atom.to_string(policy)]
+           ) do
+        [[^key, attempt]] -> {:ok, key, attempt}
+        _ -> {:error, :inactive}
+      end
+    end)
+  end
+
+  def retry_effect(conn, %{id: id} = claim, step) do
+    active(conn, claim, fn tx ->
+      case rows(
+             tx,
+             """
+             UPDATE synapse_tasks SET state = 'ready' WHERE run_id = $1 AND task_index = $2
+              AND state = 'running' AND attempt_count < 3 RETURNING task_index
+             """,
+             [id, step]
+           ) do
+        [[^step]] -> event(tx, id, "retry_scheduled", step)
+        _ -> {:error, :attempt_limit}
+      end
+    end)
   end
 
   def renew(conn, %{id: id, owner: owner, generation: generation}) do
@@ -165,6 +227,12 @@ defmodule Alchemy.Synapse.Ledger do
   def complete_child(conn, %{id: id} = claim, step, output) when step in [1, 2] do
     active(conn, claim, fn tx ->
       with :ok <- finish_step(tx, id, step, JSON.encode!(output)) do
+        rows(
+          tx,
+          "UPDATE synapse_dispatches SET resolved = true WHERE run_id = $1 AND task_index = $2",
+          [id, step]
+        )
+
         statement = """
         UPDATE synapse_tasks SET state = 'ready'
         WHERE run_id = $1 AND task_index = 3 AND state = 'blocked'
@@ -243,8 +311,9 @@ defmodule Alchemy.Synapse.Ledger do
   def cancel(conn, scope, run_id, authorize) do
     owned(conn, scope, run_id, authorize, fn tx, [state, _, _] ->
       if state in @live do
-        :ok = terminal(tx, run_id, "cancelled")
-        {:ok, %{run_id: run_id, state: "cancelled", accepted: true}}
+        final = decision(tx, run_id, "cancelled")
+        :ok = terminal(tx, run_id, final)
+        {:ok, %{run_id: run_id, state: final, accepted: true}}
       else
         {:ok, %{run_id: run_id, state: state, accepted: false}}
       end
@@ -252,7 +321,7 @@ defmodule Alchemy.Synapse.Ledger do
   end
 
   def failed(conn, %{id: id} = claim) do
-    active(conn, claim, &terminal(&1, id, "failed"))
+    active(conn, claim, &terminal(&1, id, decision(&1, id, "failed")))
   end
 
   def expire(conn, {workspace, actor}) do
@@ -263,7 +332,9 @@ defmodule Alchemy.Synapse.Ledger do
       ORDER BY deadline_at LIMIT 4 FOR UPDATE SKIP LOCKED
       """
 
-      for [id] <- rows(tx, statement, [workspace, actor]), do: terminal(tx, id, "failed")
+      for [id] <- rows(tx, statement, [workspace, actor]),
+          do: terminal(tx, id, decision(tx, id, "failed"))
+
       :ok
     end)
   end
@@ -340,6 +411,23 @@ defmodule Alchemy.Synapse.Ledger do
       [] -> {:error, :unavailable_step}
     end
   end
+
+  defp ambiguous_effect?(tx, id) do
+    [[ambiguous]] =
+      rows(
+        tx,
+        """
+        SELECT EXISTS (SELECT 1 FROM synapse_dispatches WHERE run_id = $1
+          AND policy = 'unprotected' AND NOT resolved)
+        """,
+        [id]
+      )
+
+    ambiguous
+  end
+
+  defp decision(tx, id, normal),
+    do: if(ambiguous_effect?(tx, id), do: "needs_review", else: normal)
 
   defp terminal(tx, id, state) do
     rows(

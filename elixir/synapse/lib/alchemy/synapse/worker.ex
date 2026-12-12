@@ -1,11 +1,11 @@
 defmodule Alchemy.Synapse.Worker do
   @moduledoc false
 
-  alias Alchemy.Synapse.{Budget, Ledger, Profile}
+  alias Alchemy.Synapse.{Budget, Effects, Ledger, Profile}
 
   def run(
         run,
-        %{conn: conn, tasks: tasks, budget: budget, model: model},
+        %{conn: conn, tasks: tasks} = context,
         publish \\ &Ledger.publish/2
       ) do
     with {:ok, [_, first, second, _]} <- Profile.plan(run.profile, run.revision),
@@ -13,7 +13,7 @@ defmodule Alchemy.Synapse.Worker do
          :ok <- prepare(conn, run),
          :ok <-
            children(tasks, [first, second], fn role, step ->
-             child(conn, run, step, role, input, budget, model)
+             child(context, run, step, role, input)
            end),
          :ok <- Ledger.start_step(conn, run, 3) do
       publish.(conn, run)
@@ -33,7 +33,7 @@ defmodule Alchemy.Synapse.Worker do
     end
   end
 
-  defp child(conn, run, step, role, input, budget, model) do
+  defp child(%{conn: conn, budget: budget} = context, run, step, role, input) do
     case Ledger.step_state(conn, run, step) do
       {:ok, "succeeded"} ->
         :ok
@@ -41,7 +41,7 @@ defmodule Alchemy.Synapse.Worker do
       {:ok, "ready"} ->
         with {:ok, digest} <- Budget.reserve(budget, %{role: role, context: 64}),
              :ok <- Ledger.start_step(conn, run, step),
-             {:ok, output} <- model.(digest, role, input) do
+             {:ok, output} <- invoke(context, run, step, role, digest, input) do
           Ledger.complete_child(conn, run, step, output)
         end
 
@@ -49,6 +49,18 @@ defmodule Alchemy.Synapse.Worker do
         {:error, :inactive}
     end
   end
+
+  defp invoke(context, run, step, :count, digest, input) do
+    case Profile.effect_policy(run.profile) do
+      :read_only ->
+        context.model.(digest, :count, input)
+
+      policy ->
+        Effects.apply(context.conn, run, step, input, policy, Map.get(context, :destination))
+    end
+  end
+
+  defp invoke(context, _, _, role, digest, input), do: context.model.(digest, role, input)
 
   defp children(tasks, nodes, action) do
     children =

@@ -3,7 +3,7 @@ defmodule Alchemy.Synapse.Cli do
   require Logger
 
   alias Alchemy.Artifact
-  alias Alchemy.Synapse.{Budget, Ledger, Profile, Runtime, Server}
+  alias Alchemy.Synapse.{Budget, Effects, Ledger, Profile, Runtime, Server}
 
   def main(args) do
     Logger.configure(level: :none)
@@ -74,6 +74,12 @@ defmodule Alchemy.Synapse.Cli do
   end
 
   defp context(socket, {workspace, actor} = scope, inputs) do
+    {effects, inputs} =
+      case inputs do
+        ["--effects" | rest] -> {true, rest}
+        _ -> {false, inputs}
+      end
+
     with true <- Artifact.valid_id?(workspace) and Artifact.valid_id?(actor),
          true <- Path.type(socket) == :absolute and File.dir?(socket),
          true <-
@@ -85,7 +91,16 @@ defmodule Alchemy.Synapse.Cli do
              timeout: 4_000
            ) do
       authorize = fn request_scope, input -> request_scope == scope and input in inputs end
-      {:ok, %{conn: conn, scope: scope, inputs: Enum.uniq(inputs), authorize: authorize}}
+
+      {:ok,
+       %{
+         conn: conn,
+         scope: scope,
+         inputs: Enum.uniq(inputs),
+         authorize: authorize,
+         profiles: Profile.versions(effects),
+         destination: if(effects, do: &Effects.deliver/3)
+       }}
     else
       false -> {:error, :invalid_input}
       {:error, _} -> {:error, :storage_unavailable}

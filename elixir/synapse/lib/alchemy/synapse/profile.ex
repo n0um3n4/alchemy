@@ -2,6 +2,10 @@ defmodule Alchemy.Synapse.Profile do
   @moduledoc false
 
   @name "inventory_summary"
+  @effect_profiles %{
+    "inventory_deduplicated" => :deduplicated,
+    "inventory_unprotected" => :unprotected
+  }
   @revision 1
   @roles [:planner, :count, :discrepancy, :join]
   @depth 3
@@ -10,6 +14,12 @@ defmodule Alchemy.Synapse.Profile do
           |> Base.encode16(case: :lower)
 
   def versions, do: %{@name => @revision}
+  def versions(false), do: versions()
+
+  def versions(true),
+    do: Map.merge(versions(), Map.new(@effect_profiles, fn {name, _} -> {name, @revision} end))
+
+  def effect_policy(name), do: Map.get(@effect_profiles, name, :read_only)
 
   def input("inventory_baseline"), do: {:ok, %{expected: 1, observed: 2}}
   def input("inventory_corrected"), do: {:ok, %{expected: 1, observed: 1}}
@@ -45,7 +55,7 @@ defmodule Alchemy.Synapse.Profile do
 
   def infer(_, _, _), do: {:error, :unregistered_model}
 
-  def plan(@name, @revision) do
+  def plan(name, @revision) when name == @name or is_map_key(@effect_profiles, name) do
     nodes = [
       %{role: :planner, needs: [], tool: nil},
       %{role: :count, needs: [0], tool: nil},

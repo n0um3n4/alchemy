@@ -2,7 +2,7 @@ defmodule Alchemy.Synapse.Runtime do
   @moduledoc false
   use GenServer
 
-  alias Alchemy.Synapse.{Ledger, Worker}
+  alias Alchemy.Synapse.{Ledger, Profile, Worker}
 
   @scan_ms 250
   @renew_ms 5_000
@@ -76,7 +76,14 @@ defmodule Alchemy.Synapse.Runtime do
 
   defp dispatch(%{active: nil, closed: false} = state) do
     with :ok <- Ledger.expire(state.conn, state.scope),
-         {:ok, run} <- Ledger.claim(state.conn, state.scope, state.inputs, state.owner) do
+         {:ok, run} <-
+           Ledger.claim(
+             state.conn,
+             state.scope,
+             state.inputs,
+             state.owner,
+             Map.keys(Map.get(state, :profiles, Profile.versions()))
+           ) do
       task = Task.Supervisor.async_nolink(state.tasks, fn -> Worker.run(run, state) end)
       %{state | active: {run, task}}
     else

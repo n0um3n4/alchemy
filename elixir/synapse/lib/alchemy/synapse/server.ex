@@ -25,7 +25,13 @@ defmodule Alchemy.Synapse.Server do
 
   defp dispatch(ctx, "synapse_submit", args) do
     with {:ok, _} = result <-
-           Submissions.submit(ctx.conn, ctx.scope, args, Profile.versions(), ctx.authorize) do
+           Submissions.submit(
+             ctx.conn,
+             ctx.scope,
+             args,
+             Map.get(ctx, :profiles, Profile.versions()),
+             ctx.authorize
+           ) do
       Runtime.wake(ctx.runtime)
       result
     end
