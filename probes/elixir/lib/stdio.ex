@@ -40,6 +40,10 @@ defmodule Alchemy.StdioProbe.Stdio do
         {requests, pending} = dispatch(port, sessions, requests, pending, decode(line))
         loop(port, sessions, requests, pending)
 
+      {^port, {:data, {:noeol, partial}}} when byte_size(partial) <= @max_frame ->
+        # The line port delivers the final unframed bytes before its EOF message.
+        loop(port, sessions, requests, pending)
+
       {^port, {:data, _}} ->
         {:error, :invalid_frame}
 
