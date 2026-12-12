@@ -42,6 +42,8 @@ def matrix_in_namespace(args):
         os.setuid(int(uid))
 
     with disposable_rabbitmq(Path(distribution), int(outer)) as broker:
+        beam_env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C.UTF-8",
+                    "ERL_FLAGS": "+S 2:2 +SDcpu 1 +SDio 1 +A 2"}
         code_paths = [
             option for directory in sorted((PROJECT / "_build/test/lib").glob("*/ebin"))
             for option in ("-pa", str(directory))
@@ -49,28 +51,31 @@ def matrix_in_namespace(args):
         result = subprocess.run(
             ["elixir", *code_paths, "test/beta_matrix.exs", pg_socket, str(broker.port), trials],
             cwd=PROJECT,
-            env={"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C.UTF-8",
-                 "ERL_FLAGS": "+S 2:2"},
+            env=beam_env,
             timeout=180, capture_output=True, text=True,
         )
         if result.stderr:
             print(result.stderr, end="", file=sys.stderr)
         result.check_returncode()
         wire = asyncio.run(replay_on_rabbitmq(Path(executable), pg_socket, broker.port))
-        loss = asyncio.run(check_broker_cleanup(Path(executable), pg_socket, broker, code_paths))
+        loss = asyncio.run(check_broker_cleanup(Path(executable), pg_socket, broker, code_paths, beam_env))
         print(json.dumps({"frames": result.stdout, "wire": wire, "loss": loss}))
 
 
-async def check_broker_cleanup(executable, socket, broker, code_paths):
+async def check_broker_cleanup(executable, socket, broker, code_paths, beam_env):
     postgres_bin = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
     cluster = Cluster(postgres_bin, Path(socket))
     with TemporaryDirectory(prefix="alchemy-ack-loss-") as name:
         async with start_probe(
             ["elixir", *code_paths, PROJECT / "test/beta_matrix.exs", "hold", str(broker.port)],
-            PROJECT,
+            PROJECT, env=beam_env,
         ) as holder:
             foreign = (await asyncio.wait_for(holder.process.stdout.readline(), 7)).decode().strip()
-            assert foreign.startswith("amq.gen-")
+            if not foreign:
+                exit_code = await asyncio.wait_for(holder.process.wait(), 3)
+                diagnostics = await holder.process.stderr.read(1024)
+                raise AssertionError(f"The unrelated queue holder exited with {exit_code}: {diagnostics!r}")
+            assert foreign.startswith("amq.gen-"), foreign
             await until(lambda: broker.queues() == {foreign})
             loss = await lose_live_worker(
                 executable, Path(name), cluster, broker.port,
