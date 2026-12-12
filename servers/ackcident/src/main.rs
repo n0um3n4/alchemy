@@ -23,7 +23,7 @@ const ARTIFACT_QUOTA: u32 = 16 * 1024 * 1024;
 const TOOLS: &[(&str, &str)] = &[
     (
         "ackcident_list_scenarios",
-        "List the two registered OTP reservation schedules.",
+        "List the registered reservation schedules.",
     ),
     (
         "ackcident_run",
@@ -113,11 +113,13 @@ impl Coordinator {
     ) -> Result<Value, FailureCode> {
         match name {
             "ackcident_list_scenarios" if args.is_empty() => {
-                let scenarios = [Scenario::NoFault, Scenario::WorkerCrashAfterCommit].map(|scenario| json!({
-                    "scenario": scenario.name(), "revision": REVISION,
-                    "variants": ["naive", "idempotent"], "max_attempts": scenario.attempts(),
-                    "deadline_ms": DEADLINE_MS,
-                }));
+                let scenarios = Scenario::ALL.map(|scenario| {
+                    json!({
+                        "scenario": scenario.name(), "revision": REVISION,
+                        "variants": ["naive", "idempotent"], "max_attempts": scenario.attempts(),
+                        "deadline_ms": DEADLINE_MS,
+                    })
+                });
                 Ok(json!({"scenarios": scenarios}))
             }
             "ackcident_run" => self.start(decode_args(args)?, cancelled),

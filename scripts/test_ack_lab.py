@@ -11,7 +11,9 @@ from disposable_postgres import disposable_postgres
 ROOT = Path(__file__).resolve().parents[1]
 LAB = ROOT / "elixir/ackcident"
 CONTROL = "no_fault"
+PRE_COMMIT = "worker_crash_before_commit"
 CRASH = "worker_crash_after_commit"
+POST_ACK = "worker_crash_after_ack"
 
 
 def run(lab, run_id, scenario, variant):
@@ -41,20 +43,25 @@ def check_ledger():
         lab.sql((LAB / "priv/lab.sql").read_text(encoding="utf8"))
         version = lab.sql("SHOW server_version;")
 
-        for case, scenario, variant, deltas in (
-            ("control", CONTROL, "naive", [1]),
-            ("duplicate", CRASH, "naive", [1, 1]),
-            ("deduplicated", CRASH, "idempotent", [1, 0]),
+        for case, scenario, variant, expected in (
+            ("control", CONTROL, "naive", [("committed", 1)]),
+            ("before_commit", PRE_COMMIT, "naive", [("aborted", 0), ("committed", 1)]),
+            ("before_commit_fixed", PRE_COMMIT, "idempotent", [("aborted", 0), ("committed", 1)]),
+            ("duplicate", CRASH, "naive", [("committed", 1), ("committed", 1)]),
+            ("deduplicated", CRASH, "idempotent", [("committed", 1), ("committed", 0)]),
+            ("after_ack", POST_ACK, "naive", [("committed", 1)]),
+            ("after_ack_fixed", POST_ACK, "idempotent", [("committed", 1)]),
         ):
             events = run(lab, case, scenario, variant)
             assert events == [
-                {"type": "attempt", "attempt": attempt, "outcome": "committed", "delta": delta,
-                 "crashed": attempt == 1 and scenario == CRASH}
-                for attempt, delta in enumerate(deltas, start=1)
+                {"type": "attempt", "attempt": attempt, "outcome": outcome, "delta": delta,
+                 "crashed": attempt == 1 and scenario != CONTROL}
+                for attempt, (outcome, delta) in enumerate(expected, start=1)
             ] + [{"type": "finished", "acknowledged": True}], events
             database = counts(lab, case)
             assert database == {
-                "deliveries": 1, "attempts": len(deltas), "effects": sum(deltas), "acknowledgements": 1,
+                "deliveries": 1, "attempts": len(expected),
+                "effects": sum(delta for _, delta in expected), "acknowledgements": 1,
             }, database
             results[case] = {"frames": events, "database": database}
 

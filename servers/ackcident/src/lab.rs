@@ -20,21 +20,40 @@ const ORDER_ID: &str = "order_1";
 #[serde(rename_all = "snake_case")]
 pub enum Scenario {
     NoFault,
+    WorkerCrashBeforeCommit,
     WorkerCrashAfterCommit,
+    WorkerCrashAfterAck,
 }
 
 impl Scenario {
+    pub const ALL: [Self; 4] = [
+        Self::NoFault,
+        Self::WorkerCrashBeforeCommit,
+        Self::WorkerCrashAfterCommit,
+        Self::WorkerCrashAfterAck,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::NoFault => "no_fault",
+            Self::WorkerCrashBeforeCommit => "worker_crash_before_commit",
             Self::WorkerCrashAfterCommit => "worker_crash_after_commit",
+            Self::WorkerCrashAfterAck => "worker_crash_after_ack",
         }
     }
 
     pub fn attempts(self) -> usize {
         match self {
-            Self::NoFault => 1,
-            Self::WorkerCrashAfterCommit => 2,
+            Self::NoFault | Self::WorkerCrashAfterAck => 1,
+            Self::WorkerCrashBeforeCommit | Self::WorkerCrashAfterCommit => 2,
+        }
+    }
+
+    fn expected_outcome(self, attempt: usize) -> Outcome {
+        if self == Self::WorkerCrashBeforeCommit && attempt == 1 {
+            Outcome::Aborted
+        } else {
+            Outcome::Committed
         }
     }
 }
@@ -136,6 +155,7 @@ enum Frame {
 #[serde(rename_all = "snake_case")]
 enum Outcome {
     Committed,
+    Aborted,
     Unknown,
 }
 
@@ -168,11 +188,12 @@ impl Observation {
                     crashed,
                 }) if usize::from(attempt) == attempts.len() + 1
                     && usize::from(attempt) <= scenario.attempts()
-                    && (!crashed
-                        || (scenario == Scenario::WorkerCrashAfterCommit && attempt == 1))
+                    && (!crashed || (scenario != Scenario::NoFault && attempt == 1))
                     && matches!(
                         (outcome, delta),
-                        (Outcome::Committed, Some(0 | 1)) | (Outcome::Unknown, None)
+                        (Outcome::Committed, Some(0 | 1))
+                            | (Outcome::Aborted, Some(0))
+                            | (Outcome::Unknown, None)
                     ) =>
                 {
                     attempts.push(Attempt {
@@ -194,7 +215,8 @@ impl Observation {
             && attempts.len() == scenario.attempts()
             && attempts
                 .iter()
-                .all(|attempt| attempt.outcome == Outcome::Committed)
+                .enumerate()
+                .all(|(index, attempt)| attempt.outcome == scenario.expected_outcome(index + 1))
             && (scenario == Scenario::NoFault || attempts[0].crashed);
         Self { attempts, complete }
     }
@@ -241,7 +263,7 @@ impl Observation {
             if index > 0 {
                 add(number, "redelivered");
             }
-            if let Some(delta) = attempt.delta {
+            if let (Outcome::Committed, Some(delta)) = (attempt.outcome, attempt.delta) {
                 add(
                     number,
                     if delta == 1 {

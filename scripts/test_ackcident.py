@@ -93,7 +93,8 @@ async def check_version(executable, version, examine=None):
             meta = await initialize_tools(wire, version, TOOLS)
             listing = await success(wire, meta, 4, "ackcident_list_scenarios", {})
             assert [row["scenario"] for row in listing["scenarios"]] == [
-                "no_fault", "worker_crash_after_commit",
+                "no_fault", "worker_crash_before_commit", "worker_crash_after_commit",
+                "worker_crash_after_ack",
             ]
             await denied(wire, meta, 5, {**REQUEST, "target": "synthetic_rejected_target"},
                          "invalid_input", "correct_request")
