@@ -1,4 +1,4 @@
-//! Offline artifact validators and reservation checker for the v1 duplication profile.
+//! Offline artifact validators and reservation checker for the proposed v1 evidence profiles.
 //! The reservation model checks for at most one durable effect per order.
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -9,6 +9,7 @@ use std::{fmt, marker::PhantomData};
 mod agent_run;
 mod entropy;
 mod incident_report;
+mod register_history;
 pub mod tool_failure;
 mod trace;
 mod verdict;
@@ -18,6 +19,7 @@ pub use entropy::{
     check_impact_report_envelope, impact_report_references,
 };
 pub use incident_report::{check_incident_report_envelope, check_incident_report_source};
+pub use register_history::validate_register_history_envelope;
 pub use trace::{check_failure_trace_envelope, failure_trace_id};
 pub use verdict::check_verdict_envelope;
 
@@ -185,6 +187,29 @@ fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+#[derive(Default)]
+struct OperationSequence<'a> {
+    ids: BTreeSet<&'a str>,
+    ticks: BTreeSet<u64>,
+    client_ends: BTreeMap<&'a str, u64>,
+}
+
+impl<'a> OperationSequence<'a> {
+    fn record(&mut self, id: &'a str, client: &'a str, start: u64, end: u64) -> bool {
+        valid_id(id)
+            && valid_id(client)
+            && start < end
+            && end <= MAX_SAFE_INTEGER
+            && self.ids.insert(id)
+            && self.ticks.insert(start)
+            && self.ticks.insert(end)
+            && self
+                .client_ends
+                .insert(client, end)
+                .is_none_or(|last| last < start)
+    }
+}
+
 /// Verify a bounded JSON history payload, returning only stable diagnostic codes.
 /// Validate every operation before publishing a result, including a violation.
 pub fn check(input: &[u8]) -> Result<Verdict, &'static str> {
@@ -196,26 +221,15 @@ pub fn check(input: &[u8]) -> Result<Verdict, &'static str> {
     if h.model != MODEL || !(1..=2048).contains(&h.operations.len()) {
         return Err("unsupported_model_or_count");
     }
-    let mut ids = BTreeSet::new();
-    let mut ticks = BTreeSet::new();
+    let mut sequence = OperationSequence::default();
     let mut effects = BTreeMap::new();
-    let mut ends = BTreeMap::new();
     let mut duplicate = Vec::new();
     let mut unknown = false;
     h.operations.sort_by_key(|JsonObject(op)| op.start_tick);
     for JsonObject(op) in &h.operations {
-        if ![&op.op_id, &op.client_id, &op.key]
-            .iter()
-            .all(|x| valid_id(x))
-            || !ids.insert(&op.op_id)
+        if !valid_id(&op.key)
             || op.action != "reserve"
-            || op.end_tick > MAX_SAFE_INTEGER
-            || ends
-                .insert(&op.client_id, op.end_tick)
-                .is_some_and(|previous| previous >= op.start_tick)
-            || op.end_tick <= op.start_tick
-            || !ticks.insert(op.start_tick)
-            || !ticks.insert(op.end_tick)
+            || !sequence.record(&op.op_id, &op.client_id, op.start_tick, op.end_tick)
         {
             return Err("invalid_operation");
         }
