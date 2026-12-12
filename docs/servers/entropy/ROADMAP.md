@@ -9,14 +9,20 @@ Read the [suite milestones](../../../ROADMAP.md), [interface proposal](RFC.md) a
 
 Start after M1. Deliver a local stdio prototype for M2.
 
-- [ ] **ENT-1.1** As a maintainer, I can analyze two registered snapshots of a synthetic repository without running project code.
+- [x] **ENT-1.1** As a maintainer, I can analyze two registered snapshots of a synthetic repository without running project code.
   - **Acceptance** · Index both Rust and Elixir from immutable blobs. Include a malicious build script, an executable Mix file, a symlink outside the fixture and an oversized blob. Record skipped inputs and confirm that no sentinel file appears, no child process runs and no network request leaves the test sandbox.
-- [ ] **ENT-1.2** As a reviewer, I can see why one module depends on another.
+- [x] **ENT-1.2** As a reviewer, I can see why one module depends on another.
   - **Acceptance** · Commit a reviewed oracle of at least 20 supported and ten unresolved references per language. Match every supported edge, source span and direction. Preserve the unresolved cases as diagnostics. Compare serialized results after reversing enumeration order.
-- [ ] **ENT-1.3** As a developer, I can inspect an actual cycle and a concrete path to a dependent.
+- [x] **ENT-1.3** As a developer, I can inspect an actual cycle and a concrete path to a dependent.
   - **Acceptance** · Validate self-loops, diamonds, disconnected graphs and two cycles joined by one directed edge. Compare strongly connected components against mutual reachability on generated small graphs. Check every edge of each witness against the input.
-- [ ] **ENT-1.4** As an MCP client author, I can request an impact report without passing source text.
+- [x] **ENT-1.4** As an MCP client author, I can request an impact report without passing source text.
   - **Acceptance** · Run discovery, a successful request, a missing snapshot, a forbidden reference and cancellation through stdio. Store the transcripts with run identifiers normalized. Confirm that other clients cannot retrieve the first client's artifacts.
+
+`make test-entropy` verifies the release binary against the [reference
+oracle](../../../servers/entropy/tests/reference-oracle.json), traces three
+isolated imports and exercises both MCP revisions. It writes the normalized
+transcripts to `dist/ent-1-wire.json`. See the
+[prototype setup](../../../servers/entropy/README.md) for supported syntax.
 
 ## ENT-2 Measure change over time
 

@@ -58,6 +58,13 @@ jobs:
       - name: Check the offline Blackbox prototype
         run: |
           make test-blackbox BBX_NETWORK_SANDBOX="sudo -n unshare --net --setuid $(id -u) --setgid $(id -g)"
+      - name: Check the offline Entropy prototype
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends strace
+          fi
+          make test-entropy ENT_NETWORK_SANDBOX="sudo -n unshare --net --setuid $(id -u) --setgid $(id -g)"
       - name: Rebuild and verify test failure propagation
         if: github.event_name == 'workflow_dispatch' && inputs.reproduce
         run: |

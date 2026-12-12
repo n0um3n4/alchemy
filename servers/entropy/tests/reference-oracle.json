@@ -1,0 +1,71 @@
+{
+  "rust": {
+    "source": "src/consumer.rs",
+    "from": "crate.consumer",
+    "supported": {
+      "rust_import": {
+        "1": "crate.dep_a",
+        "2": "crate.dep_b",
+        "3": "crate.dep_c",
+        "4": "crate.dep_d",
+        "5": "crate.dep_e"
+      },
+      "rust_path": {
+        "8": "crate.dep_e",
+        "9": "crate.dep_d",
+        "10": "crate.dep_c",
+        "11": "crate.dep_b",
+        "12": "crate.dep_a",
+        "13": "crate.dep_b",
+        "14": "crate.dep_a",
+        "15": "crate.dep_d",
+        "16": "crate.dep_e",
+        "17": "crate.dep_c",
+        "18": "crate.dep_a",
+        "19": "crate.dep_b",
+        "20": "crate.dep_c",
+        "21": "crate.dep_d",
+        "22": "crate.dep_e"
+      }
+    },
+    "unresolved": {
+      "unresolved_rust_path": [23, 24, 25, 26, 27, 28, 29],
+      "macro_expansion": [30, 31],
+      "nested_module": [34]
+    }
+  },
+  "elixir": {
+    "source": "lib/inventory/worker.ex",
+    "from": "Inventory.Worker",
+    "supported": {
+      "elixir_alias": {
+        "2": "Inventory.StoreA",
+        "3": "Inventory.StoreB",
+        "4": "Inventory.StoreC",
+        "5": "Inventory.StoreD",
+        "6": "Inventory.StoreE"
+      },
+      "elixir_call": {
+        "9": "Inventory.StoreE",
+        "10": "Inventory.StoreD",
+        "11": "Inventory.StoreC",
+        "12": "Inventory.StoreB",
+        "13": "Inventory.StoreA",
+        "14": "Inventory.StoreB",
+        "15": "Inventory.StoreA",
+        "16": "Inventory.StoreD",
+        "17": "Inventory.StoreE",
+        "18": "Inventory.StoreC",
+        "19": "Inventory.StoreA",
+        "20": "Inventory.StoreB",
+        "21": "Inventory.StoreC",
+        "22": "Inventory.StoreD",
+        "23": "Inventory.StoreE"
+      }
+    },
+    "unresolved": {
+      "unresolved_elixir_call": [24, 25, 26, 27, 28, 29],
+      "dynamic_call": [30, 31, 32, 33]
+    }
+  }
+}

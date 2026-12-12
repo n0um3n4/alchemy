@@ -1,0 +1,45 @@
+# Entropy prototype
+
+Entropy indexes two immutable revisions of a synthetic tree and explains which
+modules a change can affect. It runs independently on Linux x86-64 with Rust
+1.92.0. Build the binary with `cargo build --locked --release -p entropy`.
+
+```sh
+entropy snapshot "$state" demo base "$base_tree"
+entropy snapshot "$state" demo head "$head_tree"
+entropy diff "$state" demo edit base head
+entropy cycles "$state" demo base
+entropy stdio "$state" demo
+```
+
+Use fresh operator-owned directories for state and each source revision. The
+importer seals SHA-256 digests and parsed findings in an immutable index. Impact
+queries read those indexes after the original directories have changed or been
+removed. Point an MCP client at the stdio command and call `entropy_index` with
+`snapshot_id: base`, or `entropy_impact` with `diff_id: edit`. Pass its report ID
+and a module name to `entropy_explain` for a shortest known path. The operator
+can read the full evidence with `entropy report "$state" demo "$report_id"`.
+
+The prototype accepts one Rust `src/` tree and Elixir files with a single
+top-level module. It resolves explicit Rust crate paths and simple imports, as
+well as literal Elixir module calls and simple aliases. Macro expansion,
+conditional code, custom aliases and dynamic dispatch can leave unresolved
+references. Each resolved edge carries a source digest and line range.
+Unresolved references and exclusions make coverage partial. A partial report
+can justify a known path and leaves other paths uncertain.
+
+Each import is bounded to 512 entries, 2 MiB of source and 64 KiB per file.
+Symlinks, generated dependency directories and build scripts are skipped.
+MCP calls take only opaque IDs in the process's configured workspace.
+There is no scenario map in this prototype.
+
+`make test-entropy` uses a disposable network namespace and `strace` to verify
+zero subprocesses and zero network calls when indexing. The [reference
+oracle](tests/reference-oracle.json) covers 20 resolved and ten unresolved
+references per language. The generated transcript at `dist/ent-1-wire.json`
+records both MCP revisions, cross-workspace denial and cancellation.
+
+State is separate from the other servers. Upgrading from the fixture runner
+requires no database migration. To roll back, stop the process and retain its
+workspace directory for reproducibility. The Tree-sitter runtime and Rust
+grammar are MIT-licensed. The Elixir grammar is Apache-2.0.

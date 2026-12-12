@@ -5,9 +5,11 @@ export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
 .PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir build-probe test-probe probe-transcripts test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
-.PHONY: build-ack-lab test-ack-lab test-ackcident test-paradox test-ack-par build-blackbox test-blackbox
+.PHONY: build-ack-lab test-ack-lab test-ackcident test-paradox test-ack-par build-blackbox test-blackbox test-entropy
 
 BBX_NETWORK_SANDBOX ?= unshare --user --map-root-user --net
+ENT_NETWORK_SANDBOX ?= $(BBX_NETWORK_SANDBOX)
+ENTROPY_TRACER ?= strace
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -90,6 +92,11 @@ build-blackbox:
 
 test-blackbox: build-blackbox ## Verify Blackbox with networking isolated
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox.py --output dist/bbx-1-wire.json
+
+test-entropy: ## Verify source extraction, graph witnesses and the Entropy stdio server
+	cargo test --locked --release -p entropy
+	cargo build --locked --release -p entropy
+	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy.py --strace "$(ENTROPY_TRACER)" --output dist/ent-1-wire.json
 
 build-probe:
 	cargo build --locked -p alchemy-stdio-probe
