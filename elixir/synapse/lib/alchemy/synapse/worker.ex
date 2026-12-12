@@ -10,18 +10,43 @@ defmodule Alchemy.Synapse.Worker do
       ) do
     with {:ok, [_, first, second, _]} <- Profile.plan(run.profile, run.revision),
          {:ok, input} <- Profile.input(run.input),
-         :ok <- Ledger.start_step(conn, run.id, 0),
-         :ok <- Ledger.expand(conn, run.id),
+         :ok <- prepare(conn, run),
          :ok <-
            children(tasks, [first, second], fn role, step ->
-             with {:ok, digest} <- Budget.reserve(budget, %{role: role, context: 64}),
-                  :ok <- Ledger.start_step(conn, run.id, step),
-                  {:ok, output} <- model.(digest, role, input) do
-               Ledger.complete_child(conn, run.id, step, output)
-             end
+             child(conn, run, step, role, input, budget, model)
            end),
-         :ok <- Ledger.start_step(conn, run.id, 3) do
+         :ok <- Ledger.start_step(conn, run, 3) do
       publish.(conn, run)
+    end
+  end
+
+  defp prepare(conn, run) do
+    case Ledger.step_state(conn, run, 0) do
+      {:ok, "succeeded"} ->
+        :ok
+
+      {:ok, "ready"} ->
+        with :ok <- Ledger.start_step(conn, run, 0), do: Ledger.expand(conn, run)
+
+      _ ->
+        {:error, :inactive}
+    end
+  end
+
+  defp child(conn, run, step, role, input, budget, model) do
+    case Ledger.step_state(conn, run, step) do
+      {:ok, "succeeded"} ->
+        :ok
+
+      {:ok, "ready"} ->
+        with {:ok, digest} <- Budget.reserve(budget, %{role: role, context: 64}),
+             :ok <- Ledger.start_step(conn, run, step),
+             {:ok, output} <- model.(digest, role, input) do
+          Ledger.complete_child(conn, run, step, output)
+        end
+
+      _ ->
+        {:error, :inactive}
     end
   end
 

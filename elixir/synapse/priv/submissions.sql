@@ -13,12 +13,18 @@ CREATE TABLE synapse_runs (
     deadline_at timestamptz NOT NULL DEFAULT (statement_timestamp() + interval '120 seconds'),
     artifact_id text,
     result bytea,
+    lease_generation bigint NOT NULL DEFAULT 0,
+    lease_owner text,
+    lease_expires_at timestamptz,
     CHECK ((state = 'succeeded') = (artifact_id IS NOT NULL AND result IS NOT NULL)),
     UNIQUE (workspace_id, actor_id, request_key)
 );
 
 CREATE INDEX synapse_ready_runs
 ON synapse_runs (workspace_id, actor_id, deadline_at, run_id) WHERE state = 'queued';
+
+CREATE INDEX synapse_expired_leases
+ON synapse_runs (workspace_id, actor_id, lease_expires_at) WHERE state = 'running';
 
 CREATE TABLE synapse_tasks (
     run_id text NOT NULL REFERENCES synapse_runs (run_id),

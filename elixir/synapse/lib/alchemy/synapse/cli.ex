@@ -23,20 +23,30 @@ defmodule Alchemy.Synapse.Cli do
 
   defp run(["stdio", socket, workspace, actor | inputs]) do
     with {:ok, ctx} <- context(socket, {workspace, actor}, inputs),
-         {:ok, tasks} <- Task.Supervisor.start_link(max_children: 5),
-         {:ok, budget} <- Budget.start_link(Profile.budget()),
-         {:ok, runtime} <-
-           Runtime.start_link(
-             Map.merge(ctx, %{
-               tasks: tasks,
-               budget: budget,
-               model: &Profile.infer/3
-             })
-           ) do
-      Application.put_env(:alchemy_synapse, :context, Map.put(ctx, :runtime, runtime))
+         {:ok, runtime} <- worker(ctx) do
+      try do
+        stdio(ctx, runtime)
+      after
+        Runtime.drain(runtime)
+      end
+    end
+  end
+
+  defp run(["stdio-queue", socket, workspace, actor | inputs]) do
+    with {:ok, ctx} <- context(socket, {workspace, actor}, inputs), do: stdio(ctx, nil)
+  end
+
+  defp run(["worker", socket, workspace, actor | inputs]) do
+    with {:ok, ctx} <- context(socket, {workspace, actor}, inputs),
+         {:ok, runtime} <- worker(ctx) do
+      control = Port.open({:fd, 0, 1}, [:binary, :eof])
+      IO.puts(~s({"worker":"ready"}))
 
       try do
-        Alchemy.MCP.Stdio.run(Server)
+        receive do
+          {^control, :eof} -> :ok
+          {^control, {:data, _}} -> {:error, :invalid_input}
+        end
       after
         Runtime.drain(runtime)
       end
@@ -51,6 +61,18 @@ defmodule Alchemy.Synapse.Cli do
 
   defp run(_), do: {:error, :invalid_input}
 
+  defp stdio(ctx, runtime) do
+    Application.put_env(:alchemy_synapse, :context, Map.put(ctx, :runtime, runtime))
+    Alchemy.MCP.Stdio.run(Server)
+  end
+
+  defp worker(ctx) do
+    with {:ok, tasks} <- Task.Supervisor.start_link(max_children: 5),
+         {:ok, budget} <- Budget.start_link(Profile.budget()) do
+      Runtime.start_link(Map.merge(ctx, %{tasks: tasks, budget: budget, model: &Profile.infer/3}))
+    end
+  end
+
   defp context(socket, {workspace, actor} = scope, inputs) do
     with true <- Artifact.valid_id?(workspace) and Artifact.valid_id?(actor),
          true <- Path.type(socket) == :absolute and File.dir?(socket),
@@ -59,7 +81,9 @@ defmodule Alchemy.Synapse.Cli do
              Enum.all?(inputs, &match?({:ok, _}, Profile.input(&1))),
          {:ok, conn} <- Ledger.connect(socket),
          {:ok, _} <-
-           Postgrex.query(conn, "SELECT run_id FROM synapse_runs LIMIT 0", [], timeout: 4_000) do
+           Postgrex.query(conn, "SELECT lease_generation FROM synapse_runs LIMIT 0", [],
+             timeout: 4_000
+           ) do
       authorize = fn request_scope, input -> request_scope == scope and input in inputs end
       {:ok, %{conn: conn, scope: scope, inputs: Enum.uniq(inputs), authorize: authorize}}
     else

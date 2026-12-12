@@ -5,16 +5,21 @@ defmodule Alchemy.Synapse.Runtime do
   alias Alchemy.Synapse.{Ledger, Worker}
 
   @scan_ms 250
+  @renew_ms 5_000
 
   def start_link(options), do: GenServer.start_link(__MODULE__, options)
+  def wake(nil), do: :ok
   def wake(server), do: GenServer.cast(server, :wake)
+  def interrupt(nil, _run_id), do: :ok
   def interrupt(server, run_id), do: GenServer.cast(server, {:interrupt, run_id})
   def drain(server), do: GenServer.call(server, :drain, 8_000)
 
   @impl true
   def init(options) do
-    schedule()
-    {:ok, Map.merge(options, %{active: nil, closed: false}), {:continue, :scan}}
+    Process.send_after(self(), :scan, @scan_ms)
+    Process.send_after(self(), :renew, @renew_ms)
+    state = Map.merge(options, %{active: nil, closed: false, owner: Ledger.worker_id()})
+    {:ok, state, {:continue, :scan}}
   end
 
   @impl true
@@ -23,7 +28,7 @@ defmodule Alchemy.Synapse.Runtime do
   @impl true
   def handle_cast(:wake, state), do: {:noreply, dispatch(state)}
 
-  def handle_cast({:interrupt, id}, %{active: {id, task}} = state) do
+  def handle_cast({:interrupt, id}, %{active: {%{id: id}, task}} = state) do
     _ = Task.Supervisor.terminate_child(state.tasks, task.pid)
     {:noreply, state}
   end
@@ -33,9 +38,9 @@ defmodule Alchemy.Synapse.Runtime do
   @impl true
   def handle_call(:drain, _from, state) do
     if state.active do
-      {id, task} = state.active
+      {run, task} = state.active
       _ = Task.Supervisor.terminate_child(state.tasks, task.pid)
-      _ = Ledger.failed(state.conn, id)
+      _ = Ledger.release(state.conn, run)
     end
 
     {:reply, :ok, %{state | closed: true}}
@@ -43,25 +48,37 @@ defmodule Alchemy.Synapse.Runtime do
 
   @impl true
   def handle_info(:scan, state) do
-    schedule()
+    Process.send_after(self(), :scan, @scan_ms)
     {:noreply, dispatch(state)}
   end
 
-  def handle_info({ref, result}, %{active: {id, %Task{ref: ref}}} = state) do
-    Process.demonitor(ref, [:flush])
-    {:noreply, finished(state, id, result)}
+  def handle_info(:renew, state) do
+    Process.send_after(self(), :renew, @renew_ms)
+
+    if state.active do
+      {run, task} = state.active
+
+      if Ledger.renew(state.conn, run) != :ok do
+        _ = Task.Supervisor.terminate_child(state.tasks, task.pid)
+      end
+    end
+
+    {:noreply, state}
   end
 
-  def handle_info({:DOWN, ref, :process, _, _}, %{active: {id, %Task{ref: ref}}} = state),
-    do: {:noreply, finished(state, id, :interrupted)}
+  def handle_info({ref, result}, %{active: {run, %Task{ref: ref}}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, finished(state, run, result)}
+  end
 
-  defp schedule, do: Process.send_after(self(), :scan, @scan_ms)
+  def handle_info({:DOWN, ref, :process, _, _}, %{active: {run, %Task{ref: ref}}} = state),
+    do: {:noreply, finished(state, run, :interrupted)}
 
   defp dispatch(%{active: nil, closed: false} = state) do
     with :ok <- Ledger.expire(state.conn, state.scope),
-         {:ok, run} <- Ledger.claim(state.conn, state.scope, state.inputs) do
+         {:ok, run} <- Ledger.claim(state.conn, state.scope, state.inputs, state.owner) do
       task = Task.Supervisor.async_nolink(state.tasks, fn -> Worker.run(run, state) end)
-      %{state | active: {run.id, task}}
+      %{state | active: {run, task}}
     else
       _ -> state
     end
@@ -69,8 +86,8 @@ defmodule Alchemy.Synapse.Runtime do
 
   defp dispatch(state), do: state
 
-  defp finished(state, id, result) do
-    if result != :ok, do: Ledger.failed(state.conn, id)
+  defp finished(state, run, result) do
+    if result != :ok, do: Ledger.failed(state.conn, run)
     dispatch(%{state | active: nil})
   end
 end

@@ -6,9 +6,11 @@ defmodule Alchemy.Synapse.Ledger do
   @live ~w(queued running)
   @timeout 3_000
   @claim """
-  SELECT run_id, input_id, profile, profile_revision FROM synapse_runs
+  SELECT run_id, input_id, profile, profile_revision, state FROM synapse_runs
   WHERE workspace_id = $1 AND actor_id = $2 AND input_id = ANY($3)
-    AND state = 'queued' AND deadline_at > clock_timestamp()
+    AND deadline_at > clock_timestamp()
+    AND (state = 'queued' OR (state = 'running' AND
+         COALESCE(lease_expires_at, '-infinity'::timestamptz) <= clock_timestamp()))
   ORDER BY deadline_at, run_id LIMIT 1 FOR UPDATE SKIP LOCKED
   """
 
@@ -24,12 +26,35 @@ defmodule Alchemy.Synapse.Ledger do
     )
   end
 
-  def claim(conn, {workspace, actor}, inputs) do
+  def worker_id, do: :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+
+  def claim(conn, {workspace, actor}, inputs, owner \\ worker_id()) do
     transaction(conn, fn tx ->
       case rows(tx, @claim, [workspace, actor, inputs]) do
-        [[id, input, profile, revision]] ->
-          rows(tx, "UPDATE synapse_runs SET state = 'running' WHERE run_id = $1", [id])
-          {:ok, %{id: id, input: input, profile: profile, revision: revision}}
+        [[id, input, profile, revision, state]] ->
+          with :ok <- recover_claim(tx, id, state) do
+            [[generation]] =
+              rows(
+                tx,
+                """
+                UPDATE synapse_runs SET state = 'running', lease_owner = $2,
+                  lease_generation = lease_generation + 1,
+                  lease_expires_at = clock_timestamp() + interval '15 seconds'
+                WHERE run_id = $1 RETURNING lease_generation
+                """,
+                [id, owner]
+              )
+
+            {:ok,
+             %{
+               id: id,
+               input: input,
+               profile: profile,
+               revision: revision,
+               owner: owner,
+               generation: generation
+             }}
+          end
 
         [] ->
           :empty
@@ -37,11 +62,82 @@ defmodule Alchemy.Synapse.Ledger do
     end)
   end
 
-  def start_step(conn, id, step) do
-    active(conn, id, fn tx ->
+  defp recover_claim(_tx, _id, "queued"), do: :ok
+
+  defp recover_claim(tx, id, "running") do
+    case rows(
+           tx,
+           """
+           SELECT task_index FROM synapse_tasks WHERE run_id = $1
+             AND state = 'running' AND attempt_count >= 3 LIMIT 1
+           """,
+           [id]
+         ) do
+      [] ->
+        rows(
+          tx,
+          "UPDATE synapse_tasks SET state = 'ready' WHERE run_id = $1 AND state = 'running'",
+          [id]
+        )
+
+        event(tx, id, "lease_reclaimed")
+
+      _ ->
+        terminal(tx, id, "failed")
+        :empty
+    end
+  end
+
+  def renew(conn, %{id: id, owner: owner, generation: generation}) do
+    transaction(conn, fn tx ->
+      case rows(
+             tx,
+             """
+             UPDATE synapse_runs SET lease_expires_at = clock_timestamp() + interval '15 seconds'
+             WHERE run_id = $1 AND lease_owner = $2 AND lease_generation = $3
+               AND state = 'running' AND lease_expires_at > clock_timestamp() AND deadline_at > clock_timestamp()
+             RETURNING run_id
+             """,
+             [id, owner, generation]
+           ) do
+        [[^id]] -> :ok
+        [] -> {:error, :inactive}
+      end
+    end)
+  end
+
+  def release(conn, %{id: id, owner: owner, generation: generation}) do
+    transaction(conn, fn tx ->
+      rows(
+        tx,
+        """
+        UPDATE synapse_runs SET lease_expires_at = clock_timestamp()
+        WHERE run_id = $1 AND lease_owner = $2 AND lease_generation = $3 AND state = 'running'
+        """,
+        [id, owner, generation]
+      )
+
+      :ok
+    end)
+  end
+
+  def step_state(conn, %{id: id} = claim, step) do
+    active(conn, claim, fn tx ->
+      case rows(tx, "SELECT state FROM synapse_tasks WHERE run_id = $1 AND task_index = $2", [
+             id,
+             step
+           ]) do
+        [[state]] -> {:ok, state}
+        [] -> {:error, :unavailable_step}
+      end
+    end)
+  end
+
+  def start_step(conn, %{id: id} = claim, step) do
+    active(conn, claim, fn tx ->
       statement = """
       UPDATE synapse_tasks SET state = 'running', attempt_count = attempt_count + 1
-      WHERE run_id = $1 AND task_index = $2 AND state = 'ready'
+      WHERE run_id = $1 AND task_index = $2 AND state = 'ready' AND attempt_count < 3
       RETURNING task_index
       """
 
@@ -52,8 +148,8 @@ defmodule Alchemy.Synapse.Ledger do
     end)
   end
 
-  def expand(conn, id) do
-    active(conn, id, fn tx ->
+  def expand(conn, %{id: id} = claim) do
+    active(conn, claim, fn tx ->
       with :ok <- finish_step(tx, id, 0, nil) do
         statement = """
         INSERT INTO synapse_tasks (run_id, task_index, state)
@@ -66,8 +162,8 @@ defmodule Alchemy.Synapse.Ledger do
     end)
   end
 
-  def complete_child(conn, id, step, output) when step in [1, 2] do
-    active(conn, id, fn tx ->
+  def complete_child(conn, %{id: id} = claim, step, output) when step in [1, 2] do
+    active(conn, claim, fn tx ->
       with :ok <- finish_step(tx, id, step, JSON.encode!(output)) do
         statement = """
         UPDATE synapse_tasks SET state = 'ready'
@@ -82,8 +178,8 @@ defmodule Alchemy.Synapse.Ledger do
     end)
   end
 
-  def publish(conn, %{id: id, input: input}) do
-    active(conn, id, fn tx ->
+  def publish(conn, %{id: id, input: input} = claim) do
+    active(conn, claim, fn tx ->
       statement = """
       SELECT output FROM synapse_tasks WHERE run_id = $1 AND task_index IN (1, 2)
         AND state = 'succeeded' ORDER BY task_index
@@ -100,7 +196,8 @@ defmodule Alchemy.Synapse.Ledger do
         with :ok <- AgentRun.validate_envelope(JSON.encode!(artifact)),
              :ok <- finish_step(tx, id, 3, nil) do
           statement = """
-          UPDATE synapse_runs SET state = 'succeeded', artifact_id = $2, result = $3 WHERE run_id = $1
+          UPDATE synapse_runs SET state = 'succeeded', artifact_id = $2, result = $3,
+            lease_owner = NULL, lease_expires_at = NULL WHERE run_id = $1
           """
 
           rows(tx, statement, [
@@ -154,13 +251,8 @@ defmodule Alchemy.Synapse.Ledger do
     end)
   end
 
-  def failed(conn, id) do
-    transaction(conn, fn tx ->
-      case rows(tx, "SELECT state FROM synapse_runs WHERE run_id = $1 FOR UPDATE", [id]) do
-        [[state]] when state in @live -> terminal(tx, id, "failed")
-        _ -> :ok
-      end
-    end)
+  def failed(conn, %{id: id} = claim) do
+    active(conn, claim, &terminal(&1, id, "failed"))
   end
 
   def expire(conn, {workspace, actor}) do
@@ -179,6 +271,7 @@ defmodule Alchemy.Synapse.Ledger do
   def transaction(conn, action) do
     case Postgrex.transaction(conn, action, timeout: @timeout) do
       {:ok, result} -> result
+      {:error, :inactive} -> {:error, :inactive}
       {:error, _} -> {:error, :storage_unavailable}
     end
   end
@@ -190,16 +283,25 @@ defmodule Alchemy.Synapse.Ledger do
     end
   end
 
-  defp active(conn, id, action) do
+  defp active(conn, %{id: id, owner: owner, generation: generation}, action) do
     transaction(conn, fn tx ->
       statement = """
-      SELECT run_id FROM synapse_runs WHERE run_id = $1
-        AND state = 'running' AND deadline_at > clock_timestamp() FOR UPDATE
+      SELECT LEAST(lease_expires_at, deadline_at) FROM synapse_runs WHERE run_id = $1
+        AND lease_owner = $2 AND lease_generation = $3 AND state = 'running'
+        AND lease_expires_at > clock_timestamp() AND deadline_at > clock_timestamp() FOR UPDATE
       """
 
-      case rows(tx, statement, [id]) do
-        [[^id]] -> action.(tx)
-        [] -> {:error, :inactive}
+      case rows(tx, statement, [id, owner, generation]) do
+        [[expiry]] ->
+          result = action.(tx)
+
+          case rows(tx, "SELECT $1::timestamptz > clock_timestamp()", [expiry]) do
+            [[true]] -> result
+            _ -> Postgrex.rollback(tx, :inactive)
+          end
+
+        [] ->
+          {:error, :inactive}
       end
     end)
   end
@@ -240,7 +342,13 @@ defmodule Alchemy.Synapse.Ledger do
   end
 
   defp terminal(tx, id, state) do
-    rows(tx, "UPDATE synapse_runs SET state = $2 WHERE run_id = $1", [id, state])
+    rows(
+      tx,
+      """
+      UPDATE synapse_runs SET state = $2, lease_owner = NULL, lease_expires_at = NULL WHERE run_id = $1
+      """,
+      [id, state]
+    )
 
     rows(
       tx,
