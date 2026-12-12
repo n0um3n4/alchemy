@@ -17,6 +17,7 @@ Use the [roadmap](../ROADMAP.md) for sequencing and each product plan for detail
 
 - [Rust](engineering/rust.md) and [Elixir/OTP](engineering/elixir.md)
 - [Starter distribution inventory](engineering/starter-distribution.md)
+- [Cross-language artifact compatibility report](engineering/artifact-compatibility.md)
 - [Reservation history compatibility](engineering/history-compatibility.md)
 - [Reservation verdict compatibility](engineering/verdict-compatibility.md)
 - [Failure trace compatibility](engineering/trace-compatibility.md)
