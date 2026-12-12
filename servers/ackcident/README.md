@@ -1,6 +1,6 @@
-# ACKcident prototype
+# ACKcident
 
-Install the Rust CLI with `cargo install --locked --path servers/ackcident`. The stdio server exposes `ackcident_list_scenarios`, `ackcident_run`, `ackcident_replay`, `ackcident_cancel` and `ackcident_status`. Four registered schedules cover the no-fault control and exits before commit, after commit, and after acknowledgement. Runs require an explicitly enabled [local lab](../../elixir/ackcident/README.md).
+Install the Rust CLI with `cargo install --locked --path servers/ackcident`. Discover the tools over stdio or list the five registered schedules from the CLI. The schedules cover the no-fault control, three individual crash points and a composite pre- and post-commit crash. Runs require an explicitly enabled [local lab](../../elixir/ackcident/README.md).
 
 ```sh
 ackcident stdio /private/ackcident-state lab --lab /path/to/ackcident_lab /private/postgres-socket
@@ -32,7 +32,7 @@ pipe ties its lifetime to the controller. On restart, the successor records
 unfinished work as failed or cancelled and retains its available evidence.
 Use a fresh run ID and request key for another experiment.
 
-Journal schema 2 migrates schemas 0 and 1 atomically, preserving run IDs,
+Journal schema 3 upgrades schemas 0 through 2 and preserves run IDs,
 recipes and evidence handles. Stop the controller and back up its state
 directory before upgrading. Restore the backed-up directory together with
 the previous controller and worker when rolling back across journal schemas.
@@ -40,6 +40,12 @@ the previous controller and worker when rolling back across journal schemas.
 `dist/ack-2-control.json`.
 
 Use `ackcident metrics STATE WORKSPACE` for counts from the bounded run journal. It reports active leases and runs with a recorded reconciliation error, unexpected retry or cleanup failure. `make test-ack-diagnostics` independently removes a ledger effect after insertion, reorders or duplicates recorder frames, and checks that the affected runs stay incomplete. It writes `dist/ack-2-diagnostics.json`.
+
+Reduce a complete duplicate with `ackcident_minimize` by source run ID and a new request key. Poll `ackcident_status` for the number of trials and best confirmed run. One parent lease owns sequential trials against fresh run IDs, and the reducer keeps a deletion only when its child independently confirms the duplicate. The beta removes the pre-commit crash from the composite schedule, then checks the no-fault control. A cancelled or incomplete trial leaves the prior evidence available for review.
+
+Use `ackcident_export_regression` to export the pinned one-effect expectation from the original run, the reduced child or its completed reduction. Save the returned JSON and run `ackcident verify-regression STATE WORKSPACE --lab WORKER SOCKET FILE`. Append `--rabbitmq PORT` before the file argument for a RabbitMQ manifest. The verifier checks the registered fixture digest and runs the fixed variant. It requires one independently observed durable effect. Initialize a fresh disposable PostgreSQL lab with the current SQL to use the three-attempt composite scenario.
+
+`make test-ack-reduction` verifies the export and detects a deliberately reverted fixed worker. `make test-ack-beta` exercises reduction on the isolated RabbitMQ backend alongside the original 400 matrix cases. The reports are `dist/ack-2-reduction.json` and `dist/ack-2-matrix.json`.
 
 Run `make test-ackcident` after fetching the locked lab dependencies. It launches a separate socket-only PostgreSQL cluster for each protocol revision. The harness checks discovery, unavailable adapters, input validation before admission, retries, changed-input conflicts, actual ledger counts, scoped status and unknown outcomes. It binds the two accepted attempt records to the checked-in expected history and trace. Review the wire exchanges and counts in `dist/ack-1-wire.json`. [Expected history](../../examples/duplication/art_history.json) · [Expected trace](../../examples/duplication/art_source.json) · [Wire harness](../../scripts/test_ackcident.py)
 

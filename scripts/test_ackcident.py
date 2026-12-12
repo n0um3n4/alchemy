@@ -22,6 +22,7 @@ from jsonschema import Draft202012Validator
 
 TOOLS = {name: schema for name, schema in PRODUCT_TOOLS.items() if name in (
     "ackcident_cancel", "ackcident_list_scenarios", "ackcident_replay", "ackcident_run", "ackcident_status",
+    "ackcident_minimize", "ackcident_export_regression",
 )}
 REQUEST = {"scenario": "worker_crash_after_commit", "variant": "naive", "seed": 7, "request_key": "run_1"}
 

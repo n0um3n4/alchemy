@@ -53,6 +53,7 @@ jobs:
       - run: make test-paradox-beta
       - run: make test-ack-limits
       - run: make test-ack-diagnostics
+      - run: make test-ack-reduction
       - name: Run the ACKcident beta matrix in a disposable broker namespace
         run: |
           broker_archive="$RUNNER_TEMP/alchemy-rabbitmq-4.3.6.tar.xz"

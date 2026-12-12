@@ -15,6 +15,7 @@ from disposable_postgres import Cluster, disposable_postgres
 from disposable_rabbitmq import disposable_rabbitmq, verify_namespace
 from test_ackcident import REQUEST, TOOLS, binary, finished, success
 from test_ack_control import lose_live_worker, until
+from test_ack_reduction import reduce_on_backend
 from check_stdio import MODERN, initialize_tools, start_probe
 
 
@@ -59,7 +60,11 @@ def matrix_in_namespace(args):
         result.check_returncode()
         wire = asyncio.run(replay_on_rabbitmq(Path(executable), pg_socket, broker.port))
         loss = asyncio.run(check_broker_cleanup(Path(executable), pg_socket, broker, code_paths, beam_env))
-        print(json.dumps({"frames": result.stdout, "wire": wire, "loss": loss}))
+        postgres_bin = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
+        cluster = Cluster(postgres_bin, Path(pg_socket))
+        with TemporaryDirectory(prefix="alchemy-ack-broker-reduce-") as directory:
+            reduction = asyncio.run(reduce_on_backend(Path(executable), cluster, Path(directory), broker.port))
+        print(json.dumps({"frames": result.stdout, "wire": wire, "loss": loss, "reduction": reduction}))
 
 
 async def check_broker_cleanup(executable, socket, broker, code_paths, beam_env):
@@ -181,9 +186,11 @@ def exercise(distribution, trials, namespace):
             wire[case]["database"] = {"attempts": actual[0], "acknowledgements": actual[1], "effects": actual[2]}
         loss = recorded["loss"]
         assert rows.pop(loss["run_id"]) == (1, 0, 0)
+        for run_id, trial in recorded["reduction"]["database"].items():
+            assert rows.pop(run_id) == (trial["attempts"], trial["acknowledgements"], trial["effects"])
         cases = verify_frames(recorded["frames"], rows, trials)
         return {"postgresql": db.sql("SHOW server_version;", read_only=True), "trials": trials,
-                "cases": cases, "replay": wire, "ownership": loss}
+                "cases": cases, "replay": wire, "ownership": loss, "reduction": recorded["reduction"]}
 
 
 if __name__ == "__main__":

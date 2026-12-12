@@ -41,6 +41,8 @@ Read the [suite roadmap](../../../ROADMAP.md), [protocol proposal](RFC.md) and [
 
 Demonstrate reduction and export before leaving beta. Remove the unnecessary pre-commit crash from the composite fixture. Replay the minimized case against both workers and show that the exported regression catches a deliberately reverted fix. Reject a modified fixture digest.
 
+`make test-ack-reduction` records the OTP reduction, independent counts, fixed and reverted verification and edited-digest rejection. `make test-ack-beta` repeats the reduction and replay with RabbitMQ. [Operator guide](../../../servers/ackcident/README.md)
+
 **M4 integration** uses RabbitMQ and runs the same synthetic order through naive and idempotent workers in separate runs. Pass each history ID to [Paradox](../paradox/RFC.md) and its matching trace to [Blackbox](../blackbox/RFC.md). Verify two versus one effects, verdicts of `violated` then `satisfied`, stable logical keys, distinct attempt IDs and intact provenance. Disconnect the recorder after one commit and before redelivery. Require an inconclusive verdict on that partial history. Cross-workspace reads must fail.
 
 ## ACK-3 Release candidate under sustained load

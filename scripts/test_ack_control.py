@@ -189,7 +189,9 @@ def check_journal_versions(executable, work):
         "history_id": "history_0", "trace_id": "trace_0",
     }
     with closing(sqlite3.connect(journal)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
+        connection.execute("DROP TABLE reduction_trials")
+        connection.execute("DROP TABLE reductions")
         connection.execute("DROP TABLE run_diagnostics")
         connection.execute("PRAGMA user_version = 1")
         connection.execute("UPDATE runs SET state = 'cancelled', cancel_requested = 1, failure_code = 'cancelled'")
@@ -198,7 +200,7 @@ def check_journal_versions(executable, work):
     upgraded = subprocess.run(command, capture_output=True, check=True, timeout=5)
     assert json.loads(upgraded.stdout)["state"] == "cancelled"
     with closing(sqlite3.connect(journal)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (3,)
         assert connection.execute("SELECT cancel_requested, failure_code FROM runs").fetchone() == (1, "cancelled")
         assert connection.execute("SELECT recipe FROM run_recipes").fetchone() == (b"{}",)
         connection.execute("PRAGMA user_version = 99")

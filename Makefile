@@ -97,6 +97,11 @@ test-ack-diagnostics: build-ack-lab ## Mutate disposable ledger and recorder evi
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ack_diagnostics.py
 
+.PHONY: test-ack-reduction
+test-ack-reduction: build-ack-lab ## Reduce a composite schedule and verify the exported regression
+	cargo build --locked -p ackcident
+	$(PYTHON) scripts/test_ack_reduction.py
+
 test-ackcident: build-ack-lab ## Exercise the ACKcident CLI and MCP server
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ackcident.py --output dist/ack-1-wire.json
