@@ -1,0 +1,161 @@
+"""Install and exercise one prototype in a fresh process and network namespace."""
+
+import argparse
+import asyncio
+from contextlib import ExitStack
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+from disposable_postgres import disposable_postgres
+from test_ack_lab import LAB, counts
+from test_ackcident import ROOT, finished
+from test_synapse import poll, prepare, setup_command
+from check_stdio import MODERN, PRODUCT_TOOLS, check_tool_failure, initialize_tools, start_probe
+from jsonschema import Draft202012Validator
+
+
+PRODUCTS = {
+    "ackcident": ("ackcident_list_scenarios", "ackcident_run", "ackcident_status"),
+    "paradox": ("paradox_check", "paradox_explain"),
+    "blackbox": ("blackbox_evidence", "blackbox_investigate", "blackbox_timeline"),
+    "entropy": ("entropy_explain", "entropy_impact", "entropy_index"),
+    "synapse": ("synapse_cancel", "synapse_status", "synapse_submit"),
+}
+SOURCES = {
+    "ackcident": ("target/release/ackcident", "elixir/ackcident/ackcident_lab"),
+    "paradox": ("target/release/paradox",),
+    "blackbox": ("elixir/blackbox/blackbox",),
+    "entropy": ("target/release/entropy",),
+    "synapse": ("elixir/synapse/synapse",),
+}
+FIXTURES = ROOT / "examples/duplication"
+
+
+def host_command(cwd, env, *args):
+    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, check=True, timeout=15)
+    assert not result.stderr, result.stderr
+
+
+def install(product, cwd):
+    bindir = cwd / "bin"
+    bindir.mkdir(mode=0o700)
+    binaries = [Path(shutil.copy2(ROOT / source, bindir)) for source in SOURCES[product]]
+    expected = {Path(source).name for source in SOURCES[product]}
+    assert {path.name for path in bindir.iterdir()} == expected
+    installed = {binary.name: sha256(binary.read_bytes()).hexdigest() for binary in binaries}
+    return binaries, installed
+
+
+def register(product, cwd, env, binary, state):
+    if product == "paradox":
+        history = shutil.copy2(FIXTURES / "art_history.json", cwd)
+        host_command(cwd, env, binary, "import", state, "lab", history)
+        host_command(cwd, env, binary, "grant", state, "lab", "art_history")
+        return "paradox_check", {"history_id": "art_history"}, {"verdict": "violated"}
+    if product == "blackbox":
+        trace = shutil.copy2(FIXTURES / "art_source.json", cwd)
+        host_command(cwd, env, binary, "import-trace", state, "lab", trace)
+        return "blackbox_investigate", {"source_id": "art_source"}, {"finding_count": 1}
+
+    for revision, source in (("base", "pub fn reserve() -> u8 { 1 }"),
+                             ("head", "pub fn reserve() -> u8 { 2 }")):
+        tree = cwd / revision / "src"
+        tree.mkdir(parents=True)
+        (tree / "store.rs").write_text(source, encoding="utf8")
+        (tree / "worker.rs").write_text("pub fn run() { crate::store::reserve(); }", encoding="utf8")
+        host_command(cwd, env, binary, "snapshot", state, "lab", revision, tree.parent)
+    host_command(cwd, env, binary, "diff", state, "lab", "edit", "base", "head")
+    return "entropy_impact", {"diff_id": "edit"}, {"coverage": "complete", "unresolved_edges": 0}
+
+
+async def verify(product):
+    assert os.getpid() == 1, "run the install check in its own PID namespace"
+    started = monotonic()
+    names = PRODUCTS[product]
+    tools = {name: PRODUCT_TOOLS[name] for name in names}
+    with ExitStack() as stack:
+        cwd = Path(stack.enter_context(TemporaryDirectory(prefix=f"alchemy-install-{product}-")))
+        state = cwd / "state"
+        state.mkdir(mode=0o700)
+        binaries, installed = install(product, cwd)
+        binary = binaries[0]
+        env = {"PATH": f"{binary.parent}:{os.defpath}", "LC_ALL": "C"}
+        db = None
+        command = [binary, "stdio", state, "lab"]
+
+        if product in ("ackcident", "synapse", "blackbox"):
+            escript = shutil.which("escript")
+            assert escript is not None
+            env["PATH"] += f":{Path(escript).parent}"
+
+        if product == "ackcident":
+            db = stack.enter_context(disposable_postgres())
+            db.sql((LAB / "priv/lab.sql").read_text())
+            command += ["--lab", binaries[1], db.socket]
+            tool, args, expected = "ackcident_run", {
+                "scenario": "no_fault", "variant": "naive", "seed": 1, "request_key": "install_smoke",
+            }, {"state": "admitted"}
+        elif product == "synapse":
+            db = stack.enter_context(disposable_postgres())
+            prepare(db)
+            command = setup_command(binary, db, "lab")
+            tool, args, expected = "synapse_submit", {
+                "profile": "inventory_summary", "input_id": "inventory_baseline",
+                "request_key": "install_smoke",
+            }, {"state": "queued"}
+        else:
+            tool, args, expected = register(product, cwd, env, binary, state)
+
+        async with start_probe(command, cwd, env=env) as wire:
+            meta = await initialize_tools(wire, MODERN, tools)
+            error = await wire.request(4, "tools/call", {
+                **meta, "name": tool, "arguments": {**args, "unexpected": True},
+            })
+            await check_tool_failure(wire, error, "invalid_input", "correct_request")
+            response = await wire.request(5, "tools/call", {**meta, "name": tool, "arguments": args})
+            assert response["result"]["isError"] is False, response
+            value = response["result"]["structuredContent"]
+            Draft202012Validator(tools[tool]["outputSchema"]).validate(value)
+            assert {key: value[key] for key in expected} == expected, value
+            terminal = None
+            if product == "ackcident":
+                _, terminal = await asyncio.wait_for(finished(wire, meta, 5, value["run_id"]), 20)
+                assert terminal["state"] == "completed" and terminal["attempt_count"] == 1
+                assert counts(db, value["run_id"])["effects"] == 1
+            if product == "synapse":
+                terminal = await poll(wire, meta, value["run_id"])
+                assert terminal["state"] == "succeeded" and terminal["attempt_count"] == 4
+            if product == "paradox":
+                proof = await wire.request(6, "tools/call", {
+                    **meta, "name": "paradox_explain", "arguments": {"verdict_id": value["verdict_id"]},
+                })
+                explanation = proof["result"]["structuredContent"]
+                assert proof["result"]["isError"] is False and explanation["witness_op_ids"] == ["op_1", "op_2"]
+            assert await wire.finish() == (b"", b"") and wire.process.returncode == 0
+
+        if product == "entropy":
+            saved = subprocess.check_output(
+                [binary, "report", state, "lab", value["report_id"]], cwd=cwd, env=env, timeout=10,
+            )
+            assert json.loads(saved)["payload"]["affected"] == ["crate.worker"]
+
+    return {"product": product, "protocol_version": MODERN, "installed_sha256": installed,
+            "tool": tool, "result": value, "terminal": terminal, "exit_code": 0,
+            "seconds": round(monotonic() - started, 3), "wire": wire.events}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("product", choices=PRODUCTS)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    report = asyncio.run(verify(args.product))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+    print(f"{args.product}: independent install, discovery, useful call, rejection and clean EOF passed")

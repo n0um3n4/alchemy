@@ -71,6 +71,9 @@ jobs:
           MIX_ENV: test
         run: mix deps.get --check-locked
       - run: make test-synapse
+      - name: Verify independent prototype installations
+        run: |
+          make test-m2 M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
       - name: Rebuild and verify test failure propagation
         if: github.event_name == 'workflow_dispatch' && inputs.reproduce
         run: |

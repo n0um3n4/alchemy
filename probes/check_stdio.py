@@ -173,9 +173,9 @@ async def exercise_duplicate_key(wire, call):
 
 
 @asynccontextmanager
-async def start_probe(command, cwd):
+async def start_probe(command, cwd, *, env=None):
     process = await asyncio.create_subprocess_exec(
-        *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
+        *command, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         limit=MAX_FRAME + 1,
     )

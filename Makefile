@@ -6,11 +6,12 @@ export PYTHONDONTWRITEBYTECODE := 1
 
 .PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir build-probe test-probe probe-transcripts test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
 .PHONY: build-ack-lab test-ack-lab test-ackcident test-paradox test-ack-par build-blackbox test-blackbox test-entropy
-.PHONY: build-synapse test-synapse
+.PHONY: build-synapse test-synapse test-m2
 
 BBX_NETWORK_SANDBOX ?= unshare --user --map-root-user --net
 ENT_NETWORK_SANDBOX ?= $(BBX_NETWORK_SANDBOX)
 ENTROPY_TRACER ?= strace
+M2_PROCESS_SANDBOX ?= unshare --user --map-current-user --net --pid --fork --mount-proc
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -104,6 +105,12 @@ build-synapse:
 
 test-synapse: build-synapse ## Exercise Synapse admission, workflow scheduling and cancellation
 	$(PYTHON) scripts/test_synapse.py --output dist/syn-1-wire.json
+
+test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent prototype installations
+	cargo build --locked --release -p ackcident -p paradox -p entropy
+	@for product in ackcident paradox blackbox entropy synapse; do \
+		$(M2_PROCESS_SANDBOX) $(PYTHON) scripts/test_m2_install.py "$$product" --output "dist/m2-installs/$$product.json" || exit $$?; \
+	done
 
 build-probe:
 	cargo build --locked -p alchemy-stdio-probe
