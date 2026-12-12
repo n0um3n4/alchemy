@@ -23,6 +23,7 @@ pub enum Kind {
     Snapshot,
     Diff,
     Report,
+    History,
 }
 
 impl Kind {
@@ -31,6 +32,7 @@ impl Kind {
             Self::Snapshot => "snapshot",
             Self::Diff => "diff",
             Self::Report => "report",
+            Self::History => "history",
         }
     }
 }

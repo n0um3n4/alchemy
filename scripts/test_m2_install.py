@@ -26,7 +26,7 @@ PRODUCTS = {
                    "ackcident_run", "ackcident_status"),
     "paradox": ("paradox_check", "paradox_explain"),
     "blackbox": ("blackbox_evidence", "blackbox_investigate", "blackbox_timeline"),
-    "entropy": ("entropy_drift", "entropy_explain", "entropy_impact", "entropy_index"),
+    "entropy": ("entropy_coupling", "entropy_drift", "entropy_explain", "entropy_impact", "entropy_index"),
     "synapse": ("synapse_cancel", "synapse_status", "synapse_submit"),
 }
 SOURCES = {

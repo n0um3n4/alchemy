@@ -139,6 +139,7 @@ test-entropy: ## Verify source extraction, graph witnesses and the Entropy stdio
 	cargo build --locked --release -p entropy
 	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy.py --strace "$(ENTROPY_TRACER)" --output dist/ent-1-wire.json
 	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy_drift.py
+	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy_coupling.py
 
 build-synapse:
 	cd elixir/synapse && mix format --check-formatted && mix compile --warnings-as-errors && mix escript.build

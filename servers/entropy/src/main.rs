@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod coupling;
 mod drift;
 mod graph;
 mod parser;
@@ -31,6 +32,10 @@ const TOOLS: &[(&str, &str)] = &[
     (
         "entropy_drift",
         "Compare observed layer violations and dependency cycles under a registered policy.",
+    ),
+    (
+        "entropy_coupling",
+        "Rank co-changes across a registered first-parent history window.",
     ),
 ];
 
@@ -58,6 +63,13 @@ struct ExplainArgs {
 struct DriftArgs {
     diff_id: String,
     policy_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CouplingArgs {
+    history_id: String,
+    module: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -210,6 +222,11 @@ fn dispatch(
             let report = drift::compare(&base, &head, &request.policy_id, cancelled)?;
             serde_json::to_value(report).map_err(|_| FailureCode::Internal)
         }
+        "entropy_coupling" => {
+            let request: CouplingArgs = decode_args(args)?;
+            let history: coupling::History = store.get(Kind::History, &request.history_id)?;
+            history.analyze(&request.module.replace("::", "."), cancelled)
+        }
         _ => Err(FailureCode::InvalidInput),
     }
 }
@@ -239,6 +256,12 @@ async fn run() -> Result<ExitCode, FailureCode> {
             let snapshot = snapshot::read(Path::new(source), id)?;
             store.put(Kind::Snapshot, id, &snapshot)?;
             index(&store, id)?
+        }
+        (Some("history"), [id, source]) => {
+            let id = id.to_str().ok_or(FailureCode::InvalidInput)?;
+            let history = coupling::History::read(Path::new(source))?;
+            store.put(Kind::History, id, &history)?;
+            json!({"history_id": id})
         }
         (Some("diff"), [id, base, head]) => register_diff(
             &store,
