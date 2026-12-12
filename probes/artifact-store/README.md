@@ -8,6 +8,10 @@ An owner can grant a principal in the same workspace read access to one artifact
 
 All artifact kinds share the workspace quota and ID namespace. The probe adds tables when an existing database opens. Use a pre-change backup or a fresh synthetic database when rolling the probe back so the earlier quota check sees every stored artifact in its profile.
 
+Each workspace defaults to 65,536 reserved artifact IDs and 65,536 grant rows. Every artifact record counts toward the ID ceiling, including a tombstone after cleanup. Every grant record counts, including expired and revoked grants. Renewing a grant updates its existing slot and advances its generation. Publication and grant creation check these ceilings in the same write transaction as the insert.
+
+`Store::open_with_limits` sets the initial metadata ceilings or raises them. Limits persist with the database. `Store::open` uses the stored ceilings and the payload quota supplied by the host. Reopen existing connections to use a higher ceiling. [SQLite transaction modes](https://www.sqlite.org/lang_transaction.html#deferred_immediate_and_exclusive_transactions)
+
 The Paradox principal can publish a v1 reservation verdict from a history lease. Publication rechecks access, derives the verdict from the stored bytes, and writes its lineage in one transaction. The verdict shares the workspace quota and ID namespace. A read checks the original grant generation and the source history again, so revocation or expiry makes the stored verdict unavailable. The history keeps its original retention deadline.
 
 The Blackbox principal can publish a v1 incident report with a current trace lease. Before writing the original report bytes, the store checks the declared source, actual gaps, and the committed events cited by each finding. A report read verifies its digest and repeats the trace and grant checks in the same snapshot. Grant revocation or renewal invalidates reports tied to the earlier grant.
@@ -22,4 +26,4 @@ Synapse can lease a failure trace and the Blackbox report that cites it after an
 
 Run `cargo test --locked -p alchemy-artifact-store-probe` for isolated database checks covering reopen, wrong scope, wrong producer, duplicate ID, expiry, digest mismatch, quota and interrupted publication. [SQLite transaction APIs in rusqlite](https://docs.rs/rusqlite/0.44.0/rusqlite/struct.Connection.html#method.transaction_with_behavior)
 
-M1.2 remains open for storage design review and limits for grant metadata, tombstones and on-disk usage. The embedded probe covers all seven artifact kinds in the synthetic duplication profile. It uses an operator-provisioned private directory.
+M1.2 remains open for storage design review and on-disk usage limits. The embedded probe covers all seven artifact kinds in the synthetic duplication profile. It uses an operator-provisioned private directory.

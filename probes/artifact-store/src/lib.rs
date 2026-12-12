@@ -7,8 +7,10 @@ use std::{collections::BTreeSet, ops::Range, path::Path};
 
 mod capability;
 mod investigation;
+mod limits;
 pub use capability::{AuthorizedCheck, CapabilityPolicy};
 pub use investigation::{InvestigationLease, StoredAgentRun};
+pub use limits::StoreLimits;
 
 const RETENTION_SECONDS: i64 = 24 * 60 * 60;
 const DERIVED_RETENTION_SECONDS: i64 = 7 * RETENTION_SECONDS;
@@ -20,6 +22,7 @@ const DERIVED_READ_GRANTS: &str = "derived_read_grants";
 pub enum StoreError {
     InvalidArtifact,
     InvalidScope,
+    InvalidLimits,
     DuplicateId,
     QuotaExceeded,
     Unavailable,
@@ -55,6 +58,7 @@ impl Scope {
 pub struct Store {
     conn: Connection,
     quota_bytes: i64,
+    limits: StoreLimits,
 }
 
 /// A snapshot delta supplied by the host's scoped source registry.
@@ -296,7 +300,8 @@ impl ReadLease<'_> {
         bytes: &[u8],
         now: i64,
     ) -> Result<(i64, [u8; 32])> {
-        Store::validate_capacity(tx, self.store.quota_bytes, self.scope, id, bytes.len())?;
+        self.store
+            .validate_capacity(tx, self.scope, id, bytes.len())?;
         let expires_at = now
             .checked_add(DERIVED_RETENTION_SECONDS)
             .ok_or(StoreError::Storage)?;
@@ -307,11 +312,28 @@ impl ReadLease<'_> {
 impl Store {
     /// Open a probe database under an operator-controlled private directory.
     pub fn open(path: &Path, quota_bytes: u32) -> Result<Self> {
-        let conn = Connection::open(path)?;
+        Self::open_database(path, quota_bytes, None)
+    }
+
+    /// Create a database with explicit limits or raise the persisted limits.
+    pub fn open_with_limits(path: &Path, quota_bytes: u32, limits: StoreLimits) -> Result<Self> {
+        Self::open_database(path, quota_bytes, Some(limits))
+    }
+
+    fn open_database(
+        path: &Path,
+        quota_bytes: u32,
+        requested: Option<StoreLimits>,
+    ) -> Result<Self> {
+        let mut conn = Connection::open(path)?;
         conn.execute_batch(
             "PRAGMA synchronous = FULL;
-             PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS histories (
+             PRAGMA foreign_keys = ON;",
+        )?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let limits = limits::load(&tx, requested)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS histories (
                 workspace TEXT NOT NULL,
                 artifact_id TEXT NOT NULL,
                 owner TEXT NOT NULL,
@@ -427,9 +449,11 @@ impl Store {
                 FOREIGN KEY (workspace, report_id) REFERENCES incident_reports (workspace, artifact_id)
              ) STRICT;",
         )?;
+        tx.commit()?;
         Ok(Self {
             conn,
             quota_bytes: i64::from(quota_bytes),
+            limits,
         })
     }
 
@@ -484,11 +508,9 @@ impl Store {
             .checked_add(RETENTION_SECONDS)
             .ok_or(StoreError::Storage)?;
         let digest: [u8; 32] = Sha256::digest(bytes).into();
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
-        Self::validate_capacity(&tx, self.quota_bytes, scope, &artifact_id, bytes.len())?;
+        self.validate_capacity(&tx, scope, &artifact_id, bytes.len())?;
         let (table, _) = kind.tables();
         tx.execute(
             &format!(
@@ -509,8 +531,8 @@ impl Store {
     }
 
     fn validate_capacity(
+        &self,
         tx: &Transaction<'_>,
-        quota: i64,
         scope: &Scope,
         id: &str,
         size: usize,
@@ -530,8 +552,8 @@ impl Store {
             return Err(StoreError::DuplicateId);
         }
 
-        let used: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(length(bytes)), 0) FROM (
+        let (used, artifact_ids): (i64, i64) = tx.query_row(
+            "SELECT COALESCE(SUM(length(bytes)), 0), COUNT(*) FROM (
                  SELECT bytes FROM histories WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM verdicts WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM failure_traces WHERE workspace = ?1
@@ -541,10 +563,12 @@ impl Store {
                  UNION ALL SELECT bytes FROM agent_runs WHERE workspace = ?1
              )",
             [&scope.workspace],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let size = i64::try_from(size).map_err(|_| StoreError::InvalidArtifact)?;
-        if used > quota - size {
+        if used > self.quota_bytes - size
+            || artifact_ids >= i64::from(self.limits.artifact_ids_per_workspace)
+        {
             return Err(StoreError::QuotaExceeded);
         }
         Ok(())
@@ -810,27 +834,49 @@ impl Store {
         {
             return Err(StoreError::Unavailable);
         }
-        let changed = self.conn.execute(
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let (expires_at, existing_grant): (i64, bool) = tx
+            .query_row(
+                &format!(
+                    "SELECT a.expires_at, g.generation IS NOT NULL FROM {table} AS a
+                     LEFT JOIN {grants} AS g
+                       ON g.workspace = a.workspace AND g.artifact_id = a.artifact_id AND g.reader = ?4
+                     WHERE a.workspace = ?1 AND a.artifact_id = ?2 AND a.owner = ?3
+                       AND a.bytes IS NOT NULL AND a.expires_at > ?5"
+                ),
+                params![owner.workspace, id, owner.owner, reader.owner, window.start],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::Unavailable)?;
+        if !existing_grant {
+            let grant_rows: i64 = tx.query_row(
+                "SELECT (SELECT COUNT(*) FROM history_read_grants WHERE workspace = ?1)
+                      + (SELECT COUNT(*) FROM trace_read_grants WHERE workspace = ?1)
+                      + (SELECT COUNT(*) FROM diff_read_grants WHERE workspace = ?1)
+                      + (SELECT COUNT(*) FROM derived_read_grants WHERE workspace = ?1)",
+                [&owner.workspace],
+                |row| row.get(0),
+            )?;
+            if grant_rows >= i64::from(self.limits.grant_rows_per_workspace) {
+                return Err(StoreError::QuotaExceeded);
+            }
+        }
+        tx.execute(
             &format!(
                 "INSERT INTO {grants} (workspace, artifact_id, reader, generation, expires_at)
-                 SELECT workspace, artifact_id, ?4, 1, MIN(expires_at, ?6) FROM {table}
-                 WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3
-                   AND bytes IS NOT NULL AND expires_at > ?5
+                 VALUES (?1, ?2, ?3, 1, ?4)
                  ON CONFLICT (workspace, artifact_id, reader) DO UPDATE SET
                     generation = {grants}.generation + 1, expires_at = excluded.expires_at"
             ),
             params![
                 owner.workspace,
                 id,
-                owner.owner,
                 reader.owner,
-                window.start,
-                window.end
+                expires_at.min(window.end),
             ],
         )?;
-        if changed == 0 {
-            return Err(StoreError::Unavailable);
-        }
+        tx.commit()?;
         Ok(())
     }
 
