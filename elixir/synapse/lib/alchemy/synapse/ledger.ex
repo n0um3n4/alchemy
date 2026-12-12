@@ -4,6 +4,8 @@ defmodule Alchemy.Synapse.Ledger do
   alias Alchemy.{AgentRun, Artifact}
 
   @live ~w(queued running)
+  @diagnostic_events ~w(admitted claimed lease_reclaimed budget_wait retry_scheduled dispatched completed succeeded failed cancelled needs_review)
+  @event_limit 128
   @timeout 3_000
   @claim """
   SELECT run_id, input_id, profile, profile_revision, state FROM synapse_runs
@@ -40,17 +42,19 @@ defmodule Alchemy.Synapse.Ledger do
       case rows(tx, @claim, [workspace, actor, inputs, profiles]) do
         [[id, input, profile, revision, state]] ->
           with :ok <- recover_claim(tx, id, state) do
-            [[generation]] =
+            [[generation, deadline]] =
               rows(
                 tx,
                 """
                 UPDATE synapse_runs SET state = 'running', lease_owner = $2,
                   lease_generation = lease_generation + 1,
                   lease_expires_at = clock_timestamp() + interval '15 seconds'
-                WHERE run_id = $1 RETURNING lease_generation
+                WHERE run_id = $1 RETURNING lease_generation, deadline_at
                 """,
                 [id, owner]
               )
+
+            :ok = record_claim(tx, id, state, deadline)
 
             {:ok,
              %{
@@ -68,6 +72,23 @@ defmodule Alchemy.Synapse.Ledger do
       end
     end)
   end
+
+  defp record_claim(tx, id, "queued", deadline) do
+    statement = """
+    SELECT GREATEST(0, floor(EXTRACT(EPOCH FROM clock_timestamp() - recorded_at) * 1000))::bigint
+    FROM synapse_events WHERE run_id = $1 AND kind = 'admitted' ORDER BY sequence_no LIMIT 1
+    """
+
+    queue_ms =
+      case rows(tx, statement, [id]) do
+        [[elapsed]] -> elapsed
+        [] -> nil
+      end
+
+    event(tx, id, "claimed", nil, %{queue_ms: queue_ms, deadline_at: deadline})
+  end
+
+  defp record_claim(_tx, _id, "running", _deadline), do: :ok
 
   defp recover_claim(_tx, _id, "queued"), do: :ok
 
@@ -195,17 +216,41 @@ defmodule Alchemy.Synapse.Ledger do
     end)
   end
 
-  def start_step(conn, %{id: id} = claim, step) do
+  def budget_wait(conn, %{id: id} = claim, step, reason)
+      when step in [1, 2] and reason in [:slots, :memory_or_model] do
+    reason = Atom.to_string(reason)
+
+    active(conn, claim, fn tx ->
+      statement = """
+      SELECT 1 FROM synapse_events WHERE run_id = $1 AND task_index = $2
+        AND kind = 'budget_wait' AND wait_reason = $3 LIMIT 1
+      """
+
+      case rows(tx, statement, [id, step, reason]) do
+        [] -> event(tx, id, "budget_wait", step, %{wait_reason: reason})
+        [_] -> :ok
+      end
+    end)
+  end
+
+  def start_step(conn, %{id: id} = claim, step, model_digest \\ nil) do
     active(conn, claim, fn tx ->
       statement = """
       UPDATE synapse_tasks SET state = 'running', attempt_count = attempt_count + 1
       WHERE run_id = $1 AND task_index = $2 AND state = 'ready' AND attempt_count < 3
-      RETURNING task_index
+      RETURNING attempt_count, (SELECT deadline_at FROM synapse_runs WHERE run_id = $1)
       """
 
       case rows(tx, statement, [id, step]) do
-        [[^step]] -> event(tx, id, "dispatched", step)
-        [] -> {:error, :unavailable_step}
+        [[attempt, deadline]] ->
+          event(tx, id, "dispatched", step, %{
+            attempt_no: attempt,
+            deadline_at: deadline,
+            model_digest: model_digest
+          })
+
+        [] ->
+          {:error, :unavailable_step}
       end
     end)
   end
@@ -283,7 +328,7 @@ defmodule Alchemy.Synapse.Ledger do
   end
 
   def status(conn, scope, run_id, cursor, authorize) do
-    owned(conn, scope, run_id, authorize, fn tx, [state, artifact, _result] ->
+    owned(conn, scope, run_id, authorize, fn tx, [state, artifact] ->
       statement = """
       SELECT task_index, state, attempt_count FROM synapse_tasks WHERE run_id = $1 ORDER BY task_index
       """
@@ -303,13 +348,56 @@ defmodule Alchemy.Synapse.Ledger do
 
   def result(conn, scope, run_id, authorize) do
     owned(conn, scope, run_id, authorize, fn
-      _tx, ["succeeded", _, body] -> JSON.decode(body)
-      _tx, _ -> {:error, :unavailable_reference}
+      tx, ["succeeded", _] ->
+        [[body]] = rows(tx, "SELECT result FROM synapse_runs WHERE run_id = $1", [run_id])
+        JSON.decode(body)
+
+      _tx, _ ->
+        {:error, :unavailable_reference}
+    end)
+  end
+
+  def diagnostics(conn, scope, run_id, authorize) do
+    owned(conn, scope, run_id, authorize, fn tx, [state, _] ->
+      statement = """
+      SELECT sequence_no, kind, task_index, recorded_at, queue_ms, wait_reason,
+        model_digest, attempt_no, deadline_at
+      FROM synapse_events WHERE run_id = $1 AND kind = ANY($2)
+      ORDER BY sequence_no LIMIT $3
+      """
+
+      records = rows(tx, statement, [run_id, @diagnostic_events, @event_limit + 1])
+
+      events =
+        for [sequence, kind, step, time, queue, wait, model, attempt, deadline] <-
+              Enum.take(records, @event_limit) do
+          %{
+            sequence: sequence,
+            kind: kind,
+            step: step,
+            recorded_at: DateTime.to_iso8601(time),
+            queue_ms: queue,
+            wait_reason: wait,
+            model_digest: model,
+            attempt_no: attempt,
+            deadline_at: deadline && DateTime.to_iso8601(deadline)
+          }
+          |> Map.reject(fn {_key, value} -> is_nil(value) end)
+        end
+
+      {:ok,
+       %{
+         run_id: run_id,
+         state: state,
+         events: events,
+         truncated: length(records) > @event_limit,
+         event_counts: Enum.frequencies_by(events, & &1.kind)
+       }}
     end)
   end
 
   def cancel(conn, scope, run_id, authorize) do
-    owned(conn, scope, run_id, authorize, fn tx, [state, _, _] ->
+    owned(conn, scope, run_id, authorize, fn tx, [state, _] ->
       if state in @live do
         final = decision(tx, run_id, "cancelled")
         :ok = terminal(tx, run_id, final)
@@ -381,7 +469,7 @@ defmodule Alchemy.Synapse.Ledger do
     if Artifact.valid_id?(id) do
       transaction(conn, fn tx ->
         statement = """
-        SELECT input_id, state, artifact_id, result FROM synapse_runs
+        SELECT input_id, state, artifact_id FROM synapse_runs
         WHERE run_id = $1 AND workspace_id = $2 AND actor_id = $3 FOR UPDATE
         """
 
@@ -447,13 +535,25 @@ defmodule Alchemy.Synapse.Ledger do
     event(tx, id, state)
   end
 
-  defp event(tx, id, kind, step \\ nil) do
+  defp event(tx, id, kind, step \\ nil, details \\ %{}) do
     statement = """
-    INSERT INTO synapse_events (run_id, sequence_no, kind, task_index)
-    SELECT $1, COALESCE(max(sequence_no), 0) + 1, $2, $3 FROM synapse_events WHERE run_id = $1
+    INSERT INTO synapse_events
+      (run_id, sequence_no, kind, task_index, queue_ms, wait_reason, model_digest, attempt_no, deadline_at)
+    SELECT $1, COALESCE(max(sequence_no), 0) + 1, $2, $3, $4, $5, $6, $7, $8
+    FROM synapse_events WHERE run_id = $1
     """
 
-    rows(tx, statement, [id, kind, step])
+    rows(tx, statement, [
+      id,
+      kind,
+      step,
+      details[:queue_ms],
+      details[:wait_reason],
+      details[:model_digest],
+      details[:attempt_no],
+      details[:deadline_at]
+    ])
+
     :ok
   end
 

@@ -41,6 +41,11 @@ CREATE TABLE synapse_events (
     kind text NOT NULL,
     task_index integer,
     recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    queue_ms bigint CHECK (queue_ms >= 0),
+    wait_reason text CHECK (wait_reason IN ('slots', 'memory_or_model')),
+    model_digest text CHECK (model_digest ~ '^[0-9a-f]{64}$'),
+    attempt_no integer CHECK (attempt_no BETWEEN 1 AND 3),
+    deadline_at timestamptz,
     PRIMARY KEY (run_id, sequence_no)
 );
 

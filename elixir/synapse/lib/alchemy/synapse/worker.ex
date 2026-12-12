@@ -2,6 +2,7 @@ defmodule Alchemy.Synapse.Worker do
   @moduledoc false
 
   alias Alchemy.Synapse.{Budget, Effects, Ledger, Profile}
+  @budget_poll_ms 50
 
   def run(
         run,
@@ -33,21 +34,50 @@ defmodule Alchemy.Synapse.Worker do
     end
   end
 
-  defp child(%{conn: conn, budget: budget} = context, run, step, role, input) do
+  defp child(%{conn: conn} = context, run, step, role, input) do
     case Ledger.step_state(conn, run, step) do
       {:ok, "succeeded"} ->
         :ok
 
       {:ok, "ready"} ->
-        with {:ok, digest} <- Budget.reserve(budget, %{role: role, context: 64}),
-             :ok <- Ledger.start_step(conn, run, step),
-             {:ok, output} <- invoke(context, run, step, role, digest, input) do
+        with {:ok, digest} <- reserve(context, run, step, role),
+             :ok <- Ledger.start_step(conn, run, step, digest),
+             {:ok, output} <- child_output(context, run, step, role, digest, input) do
           Ledger.complete_child(conn, run, step, output)
         end
 
       _ ->
         {:error, :inactive}
     end
+  end
+
+  defp reserve(%{conn: conn, budget: budget} = context, run, step, role) do
+    case Budget.reserve(budget, %{role: role, context: 64}) do
+      {:wait, reason} ->
+        with :ok <- Ledger.budget_wait(conn, run, step, reason) do
+          Process.sleep(@budget_poll_ms)
+          reserve(context, run, step, role)
+        end
+
+      result ->
+        result
+    end
+  end
+
+  defp child_output(context, run, step, role, digest, input) do
+    name = Atom.to_string(role)
+
+    case invoke(context, run, step, role, digest, input) do
+      {:ok, %{role: ^name, value: value}} when is_integer(value) ->
+        {:ok, %{role: name, value: value}}
+
+      _ ->
+        {:error, :child_failed}
+    end
+  rescue
+    _ -> {:error, :child_failed}
+  catch
+    _, _ -> {:error, :child_failed}
   end
 
   defp invoke(context, run, step, :count, digest, input) do

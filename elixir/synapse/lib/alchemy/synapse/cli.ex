@@ -59,6 +59,12 @@ defmodule Alchemy.Synapse.Cli do
     end
   end
 
+  defp run(["diagnostics", socket, workspace, actor, run_id | inputs]) do
+    with {:ok, ctx} <- context(socket, {workspace, actor}, inputs) do
+      Ledger.diagnostics(ctx.conn, ctx.scope, run_id, ctx.authorize)
+    end
+  end
+
   defp run(_), do: {:error, :invalid_input}
 
   defp stdio(ctx, runtime) do
