@@ -13,6 +13,8 @@ cd ../..
 make test-probe
 ```
 
+GitHub Actions fetches the locked Mix dependencies and runs `make test-probe` on the clean runner. [CI workflow](../.github/workflows/ci.yml)
+
 The subprocess harness exercises discovery, legacy initialization, tool listing, split input, a valid call, rejection of an extra field, recovery after malformed JSON, and EOF. The advertised output schema combines the pinned success schema and the shared error schema. The independent rmcp client checks listing, success and a rejected call against both servers in each lifecycle. The pinned SDKs are rmcp 3.13.0 and Anubis 2.2.0. [Probe contract](../contracts/v1/probe-tool.json) · [Rust SDK](https://docs.rs/rmcp/3.13.0/rmcp/) · [Anubis server API](https://anubis-mcp.hexdocs.pm/Anubis.Server.html)
 
 For a known tool with invalid arguments or an elapsed deadline, the probes return `isError: true` with a code, retry advice and a host-generated correlation ID. Both clients read the matching JSON diagnostic from stderr and check that a marked rejected argument stays out of the response and diagnostic. Unknown tools return JSON-RPC protocol errors. [Shared error schema](../contracts/v1/tool-results.json#L505) · [MCP 2025-11-25 errors](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#error-handling) · [MCP 2026-07-28 errors](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling)
