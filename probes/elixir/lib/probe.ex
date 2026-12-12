@@ -1,8 +1,22 @@
+defmodule Alchemy.StdioProbe.Failure do
+  @moduledoc false
+  alias Alchemy.ToolFailure
+  alias Anubis.Server.Response
+
+  def reply(code, frame) do
+    correlation = :crypto.strong_rand_bytes(16)
+    {:ok, body} = ToolFailure.body(code, correlation)
+    _ = ToolFailure.write_event(:stderr, code, correlation)
+    response = Response.structured(Response.tool(), body)
+    {:reply, %{response | isError: true}, frame}
+  end
+end
+
 defmodule Alchemy.StdioProbe.Tool do
   @moduledoc "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline."
   use Anubis.Server.Component, type: :tool
 
-  alias Alchemy.ToolFailure
+  alias Alchemy.StdioProbe.Failure
   alias Anubis.Server.Response
 
   defoverridable input_schema: 0
@@ -47,7 +61,7 @@ defmodule Alchemy.StdioProbe.Tool do
     receive do
     after
       @request_deadline_ms ->
-        tool_failure(:deadline, frame)
+        Failure.reply(:deadline, frame)
     end
   end
 
@@ -56,19 +70,11 @@ defmodule Alchemy.StdioProbe.Tool do
       response = Response.structured(Response.tool(), %{"id" => id, "revision" => @revision})
       {:reply, response, frame}
     else
-      tool_failure(:invalid_input, frame)
+      Failure.reply(:invalid_input, frame)
     end
   end
 
-  def execute(_, frame), do: tool_failure(:invalid_input, frame)
-
-  defp tool_failure(code, frame) do
-    correlation = :crypto.strong_rand_bytes(16)
-    {:ok, body} = ToolFailure.body(code, correlation)
-    _ = ToolFailure.write_event(:stderr, code, correlation)
-    response = Response.structured(Response.tool(), body)
-    {:reply, %{response | isError: true}, frame}
-  end
+  def execute(_, frame), do: Failure.reply(:invalid_input, frame)
 end
 
 defmodule Alchemy.StdioProbe.Server do

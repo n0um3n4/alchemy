@@ -13,21 +13,21 @@ defmodule Alchemy.StdioProbe.Stdio do
   @context %{type: :stdio}
   @task_supervisor Alchemy.StdioProbe.TaskSupervisor
 
-  def run do
+  def run(server_module \\ Server) do
     {:ok, _} = Task.Supervisor.start_link(name: @task_supervisor)
     # Stateless requests carry their own version. Keep the legacy handshake
     # confined to the session that only receives legacy calls.
-    {:ok, legacy} = start_session("legacy", false)
-    {:ok, modern} = start_session("modern", true)
+    {:ok, legacy} = start_session(server_module, "legacy", false)
+    {:ok, modern} = start_session(server_module, "modern", true)
     port = Port.open({:fd, 0, 1}, [:binary, :eof, {:line, @max_frame + 1}])
 
     loop(port, %{legacy: legacy, modern: modern}, :gen_server.reqids_new(), %{})
   end
 
-  defp start_session(id, initialized) do
+  defp start_session(server_module, id, initialized) do
     Session.start_link(
       session_id: id,
-      server_module: Server,
+      server_module: server_module,
       task_supervisor: @task_supervisor,
       pre_initialized: initialized,
       transport: [layer: Anubis.Server.Transport.STDIO, name: __MODULE__]
