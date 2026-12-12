@@ -94,7 +94,7 @@ async def check_version(executable, version, examine=None):
             listing = await success(wire, meta, 4, "ackcident_list_scenarios", {})
             assert [row["scenario"] for row in listing["scenarios"]] == [
                 "no_fault", "worker_crash_before_commit", "worker_crash_after_commit",
-                "worker_crash_after_ack",
+                "worker_crash_after_ack", "worker_crash_before_and_after_commit",
             ]
             await denied(wire, meta, 5, {**REQUEST, "target": "synthetic_rejected_target"},
                          "invalid_input", "correct_request")

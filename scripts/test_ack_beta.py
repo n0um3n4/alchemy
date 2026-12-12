@@ -96,7 +96,9 @@ async def replay_on_rabbitmq(executable, socket, port):
         ]
         async with start_probe(command, work) as wire:
             meta = await initialize_tools(wire, MODERN, TOOLS)
-            original = await success(wire, meta, 4, "ackcident_run", {**REQUEST, "backend": "rabbitmq"})
+            original = await success(wire, meta, 4, "ackcident_run", {
+                **REQUEST, "scenario": "worker_crash_before_and_after_commit", "backend": "rabbitmq",
+            })
             last, original_status = await asyncio.wait_for(finished(wire, meta, 4, original["run_id"]), 30)
             assert original_status["state"] == "completed"
             replay = await success(wire, meta, last + 1, "ackcident_replay", {
@@ -175,7 +177,7 @@ def exercise(distribution, trials, namespace):
         wire = recorded["wire"]
         for case, effects in (("original", 2), ("replay", 1)):
             actual = rows.pop(wire[case]["run_id"])
-            assert actual == (2, 1, effects)
+            assert actual == (3, 1, effects)
             wire[case]["database"] = {"attempts": actual[0], "acknowledgements": actual[1], "effects": actual[2]}
         loss = recorded["loss"]
         assert rows.pop(loss["run_id"]) == (1, 0, 0)

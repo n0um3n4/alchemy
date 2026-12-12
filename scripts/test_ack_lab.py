@@ -42,6 +42,7 @@ def check_ledger():
         assert lab.sql("SHOW listen_addresses;") == ""
         lab.sql((LAB / "priv/lab.sql").read_text(encoding="utf8"))
         version = lab.sql("SHOW server_version;")
+        composite = "worker_crash_before_and_after_commit"
 
         for case, scenario, variant, expected in (
             ("control", CONTROL, "naive", [("committed", 1)]),
@@ -51,11 +52,13 @@ def check_ledger():
             ("deduplicated", CRASH, "idempotent", [("committed", 1), ("committed", 0)]),
             ("after_ack", POST_ACK, "naive", [("committed", 1)]),
             ("after_ack_fixed", POST_ACK, "idempotent", [("committed", 1)]),
+            ("composite", composite, "naive", [("aborted", 0), ("committed", 1), ("committed", 1)]),
+            ("composite_fixed", composite, "idempotent", [("aborted", 0), ("committed", 1), ("committed", 0)]),
         ):
             events = run(lab, case, scenario, variant)
             assert events == [
                 {"type": "attempt", "attempt": attempt, "outcome": outcome, "delta": delta,
-                 "crashed": attempt == 1 and scenario != CONTROL}
+                 "crashed": attempt <= (2 if scenario == composite else int(scenario != CONTROL))}
                 for attempt, (outcome, delta) in enumerate(expected, start=1)
             ] + [{"type": "finished", "acknowledged": True}], events
             database = counts(lab, case)

@@ -46,14 +46,16 @@ pub enum Scenario {
     WorkerCrashBeforeCommit,
     WorkerCrashAfterCommit,
     WorkerCrashAfterAck,
+    WorkerCrashBeforeAndAfterCommit,
 }
 
 impl Scenario {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::NoFault,
         Self::WorkerCrashBeforeCommit,
         Self::WorkerCrashAfterCommit,
         Self::WorkerCrashAfterAck,
+        Self::WorkerCrashBeforeAndAfterCommit,
     ];
 
     pub fn name(self) -> &'static str {
@@ -62,6 +64,7 @@ impl Scenario {
             Self::WorkerCrashBeforeCommit => "worker_crash_before_commit",
             Self::WorkerCrashAfterCommit => "worker_crash_after_commit",
             Self::WorkerCrashAfterAck => "worker_crash_after_ack",
+            Self::WorkerCrashBeforeAndAfterCommit => "worker_crash_before_and_after_commit",
         }
     }
 
@@ -69,11 +72,26 @@ impl Scenario {
         match self {
             Self::NoFault | Self::WorkerCrashAfterAck => 1,
             Self::WorkerCrashBeforeCommit | Self::WorkerCrashAfterCommit => 2,
+            Self::WorkerCrashBeforeAndAfterCommit => 3,
         }
     }
 
+    pub fn checkpoints(self) -> &'static [&'static str] {
+        match self {
+            Self::NoFault => &[],
+            Self::WorkerCrashBeforeCommit => &["before_commit"],
+            Self::WorkerCrashAfterCommit => &["after_commit"],
+            Self::WorkerCrashAfterAck => &["after_ack"],
+            Self::WorkerCrashBeforeAndAfterCommit => &["before_commit", "after_commit"],
+        }
+    }
+
+    fn expects_crash(self, attempt: usize) -> bool {
+        (1..=self.checkpoints().len()).contains(&attempt)
+    }
+
     fn expected_outcome(self, attempt: usize) -> Outcome {
-        if self == Self::WorkerCrashBeforeCommit && attempt == 1 {
+        if self.checkpoints().get(attempt - 1) == Some(&"before_commit") {
             Outcome::Aborted
         } else {
             Outcome::Committed
@@ -322,7 +340,7 @@ impl Observation {
                     outcome,
                     delta,
                     crashed,
-                }) if (!crashed || (scenario != Scenario::NoFault && attempt == 1))
+                }) if (!crashed || scenario.expects_crash(usize::from(attempt)))
                     && matches!(
                         (outcome, delta),
                         (Outcome::Committed, Some(0 | 1))
@@ -352,11 +370,10 @@ impl Observation {
             && !diagnostics.cleanup_failure
             && finished == Some(true)
             && attempts.len() == scenario.attempts()
-            && attempts
-                .iter()
-                .enumerate()
-                .all(|(index, attempt)| attempt.outcome == scenario.expected_outcome(index + 1))
-            && (scenario == Scenario::NoFault || attempts[0].crashed);
+            && attempts.iter().enumerate().all(|(index, attempt)| {
+                attempt.outcome == scenario.expected_outcome(index + 1)
+                    && attempt.crashed == scenario.expects_crash(index + 1)
+            });
         Self {
             attempts,
             complete,

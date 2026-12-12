@@ -10,7 +10,7 @@ INSERT INTO ackcident_lab.profile VALUES ('otp_reservations_v1');
 
 CREATE TABLE ackcident_lab.deliveries (
   run_id text PRIMARY KEY CHECK (run_id ~ '^[A-Za-z0-9_-]{1,64}$'),
-  attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 2),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 3),
   acknowledged boolean NOT NULL DEFAULT false
 );
 
@@ -20,13 +20,13 @@ CREATE TABLE ackcident_lab.claims (
 
 CREATE TABLE ackcident_lab.effects (
   run_id text NOT NULL REFERENCES ackcident_lab.deliveries,
-  attempt integer NOT NULL CHECK (attempt BETWEEN 1 AND 2),
+  attempt integer NOT NULL CHECK (attempt BETWEEN 1 AND 3),
   PRIMARY KEY (run_id, attempt)
 );
 
 CREATE TABLE ackcident_lab.attempt_audit (
   run_id text NOT NULL REFERENCES ackcident_lab.deliveries,
-  attempt integer NOT NULL CHECK (attempt BETWEEN 1 AND 2),
+  attempt integer NOT NULL CHECK (attempt BETWEEN 1 AND 3),
   delta integer NOT NULL CHECK (delta IN (0, 1)),
   PRIMARY KEY (run_id, attempt)
 );

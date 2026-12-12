@@ -41,7 +41,7 @@ defmodule Alchemy.Ackcident.Ledger do
   def next_attempt(connection, run_id) do
     sql = """
     UPDATE ackcident_lab.deliveries SET attempts = attempts + 1
-    WHERE run_id = $1 AND NOT acknowledged AND attempts < 2
+    WHERE run_id = $1 AND NOT acknowledged AND attempts < 3
     RETURNING attempts
     """
 

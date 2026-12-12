@@ -5,10 +5,11 @@ defmodule Alchemy.Ackcident.Lab do
 
   @id ~r/\A[A-Za-z0-9_-]{1,64}\z/
   @checkpoints %{
-    "no_fault" => nil,
-    "worker_crash_before_commit" => :before_commit,
-    "worker_crash_after_commit" => :after_commit,
-    "worker_crash_after_ack" => :after_ack
+    "no_fault" => [],
+    "worker_crash_before_commit" => [:before_commit],
+    "worker_crash_after_commit" => [:after_commit],
+    "worker_crash_after_ack" => [:after_ack],
+    "worker_crash_before_and_after_commit" => [:before_commit, :after_commit]
   }
   @variants ["naive", "idempotent"]
   @attempt_timeout 4_500
@@ -35,7 +36,13 @@ defmodule Alchemy.Ackcident.Lab do
 
   def run(_, _, _, _, _, _), do: {:error, :invalid_input}
 
-  defp deliver(lab, queue, run_id, attempt, checkpoint, variant, emit) do
+  defp deliver(lab, queue, run_id, attempt, checkpoints, variant, emit) do
+    {checkpoint, pending} =
+      case checkpoints do
+        [next | rest] -> {next, rest}
+        [] -> {nil, []}
+      end
+
     with {:ok, channel} <- Queue.open_attempt(queue) do
       result = supervised_attempt(lab, queue, channel, run_id, attempt, variant, checkpoint)
       closed? = Queue.close_attempt(channel) == :ok
@@ -50,10 +57,10 @@ defmodule Alchemy.Ackcident.Lab do
 
       case {observation, result, closed?} do
         {:aborted, {:exit, :ackcident_pre_commit}, true} ->
-          deliver(lab, queue, run_id, attempt + 1, nil, variant, emit)
+          deliver(lab, queue, run_id, attempt + 1, pending, variant, emit)
 
         {{:committed, _, false}, {:exit, :ackcident_post_commit}, true} ->
-          deliver(lab, queue, run_id, attempt + 1, nil, variant, emit)
+          deliver(lab, queue, run_id, attempt + 1, pending, variant, emit)
 
         _ ->
           {:ok,
