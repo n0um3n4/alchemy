@@ -31,8 +31,9 @@ M3 adds two more nodes and realistic failure conditions. Publish a repeatable se
 - [x] **SYN-2.2** As a workflow author, I can distinguish safe retries from ambiguous effects.
   - Inject timeouts before and after a synthetic destination records a request. Verify one logical effect with destination deduplication and a visible review state for an unprotected destination.
   - `make test-synapse-effects` exercises the four timeout controls against a disposable destination transaction and records the counts and MCP capability check in `dist/syn-2-effects.json`.
-- [ ] **SYN-2.3** As a developer, I can identify why a job is waiting without reading its prompt.
+- [x] **SYN-2.3** As a developer, I can identify why a job is waiting without reading its prompt.
   - Check trace events for queue delay, memory pressure, model choice, attempt number and deadline. Scan logs, metrics, errors and exported artifacts for synthetic secret markers. Require zero matches.
+  - `make test-synapse` holds the single model reservation, verifies both queued children and exports a redacted timeline to `dist/syn-2-diagnostics.json`. Synthetic model fields and exceptions leave zero marker matches.
 - [ ] **SYN-2.4** As a maintainer, I can validate a real local inference adapter.
   - Run a pinned, redistributable local model on an isolated runner. Publish its digest, context size, peak resident memory, time to first token and cancellation latency. Include a forced process exit with memory reclamation.
 

@@ -72,6 +72,22 @@ def read_result(executable, lab, cwd, workspace, run_id):
     return json.loads(response.stdout)
 
 
+def read_diagnostics(executable, lab, cwd, workspace, run_id):
+    command = [executable, "diagnostics", lab.socket, workspace]
+    result = subprocess.run(
+        [*command, "actor", run_id, *INPUTS], cwd=cwd, capture_output=True, timeout=10, check=True,
+    )
+    assert result.stderr == b""
+    events = json.loads(result.stdout)
+    assert events["state"] == "succeeded" and events["event_counts"]["dispatched"] == 4
+    denied = subprocess.run(
+        [*command, "other", run_id, *INPUTS], cwd=cwd, capture_output=True, timeout=10,
+    )
+    assert denied.returncode == 1 and denied.stdout == b""
+    assert json.loads(denied.stderr) == {"code": "unavailable_reference"}
+    return events
+
+
 async def exercise(executable, cwd, lab, version):
     workspace = "modern" if version == MODERN else "legacy"
     command = setup_command(executable, lab, workspace)
@@ -122,6 +138,7 @@ async def exercise(executable, cwd, lab, version):
     assert counts == "1|1|1", counts
     return {"protocol_version": version, "accepted": accepted, "status": status,
             "typed_result": approved, "durable_runs": 1, "admissions": 1, "terminal_events": 1,
+            "diagnostics": read_diagnostics(executable, lab, cwd, workspace, run_id),
             "wire": wire.events, "reconnect": replay_wire.events, "other_actor": other.events}
 
 
@@ -136,6 +153,12 @@ def exunit(lab):
     process.check_returncode()
     reports = re.findall(r"SYN-1\.4 (\{[^\n]+\})", process.stdout)
     assert len(reports) == 1, reports
+    diagnostics = re.findall(r"SYN-2\.3 (\{[^\n]+\})", process.stdout)
+    assert len(diagnostics) == 1, diagnostics
+    assert "ALCHEMY_SYN_DIAGNOSTIC_DUMMY_203" not in process.stdout + process.stderr
+    path = Path("dist/syn-2-diagnostics.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(json.loads(diagnostics[0]), indent=2) + "\n", encoding="utf8")
     return json.loads(reports[0])
 
 

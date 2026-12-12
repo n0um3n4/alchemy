@@ -59,3 +59,9 @@ For an existing lab, drain the older processes and apply `priv/leases.sql` as th
 To enable the lab effect profiles, place `--effects` before the input IDs on the frontend and its eligible workers. `inventory_deduplicated` uses a stable key for the count step and retries ambiguous timeouts at most twice. `inventory_unprotected` records the attempt before sending it and reports `needs_review` when its outcome is ambiguous. Read-only workers claim only profiles registered in their own configuration. The lab destination records its effect in a separate PostgreSQL transaction.
 
 Apply `priv/effects.sql` to an existing disposable beta database before starting the updated worker. Fresh installs include the tables. `make test-synapse-effects` checks the before- and after-recording timeouts and writes independent effect totals to `dist/syn-2-effects.json`. Drain the workers before rolling back and preserve the dispatch records so unresolved effects can be reconciled.
+
+## Operator diagnostics
+
+Read an owned run with `synapse diagnostics SOCKET WORKSPACE ACTOR RUN_ID INPUT_ID...`. The export includes at most 128 chronological events, counts by event type, and a truncation flag. Claim delay uses database timestamps. Each child can record slot or model-memory pressure before starting. Dispatch records include the durable attempt number and deadline, plus the model digest when a reservation selected a model.
+
+Diagnostics use the same scope and input authorization as the run. Model exceptions are reduced to a bounded failure and successful child output retains only the typed role and integer value. Apply `priv/diagnostics.sql` to an existing disposable lab as the database owner. The additive fields can stay in place when draining workers and rolling back the executable. `make test-synapse` verifies memory waits and scans logs and exported values for a synthetic marker.
