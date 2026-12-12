@@ -3,6 +3,13 @@
   "status": "proposed",
   "$defs": {
     "count": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "coverage": {"enum": ["complete", "partial"]},
+    "exclusion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "count"],
+      "properties": {"reason": {"$ref": "#/$defs/id"}, "count": {"$ref": "#/$defs/sequence"}}
+    },
     "ack_state": {"enum": ["admitted", "running", "reconciling", "completed", "failed", "cancelled"]},
     "ack_run": {
       "type": "object",
@@ -71,6 +78,108 @@
         "expanded_states": {"type": "integer", "minimum": 0, "maximum": 100000},
         "scratch_bytes": {"type": "integer", "minimum": 0, "maximum": 67108864},
         "elapsed_ms": {"$ref": "#/$defs/count"}
+      }
+    },
+    "blackbox_timeline_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "seq", "event", "operation_id", "attempt", "ordering", "uncertain"],
+      "properties": {
+        "source_id": {"$ref": "#/$defs/id"},
+        "seq": {"$ref": "#/$defs/sequence"},
+        "event": {"enum": ["committed", "worker_crashed", "redelivered", "deduplicated"]},
+        "operation_id": {"$ref": "#/$defs/id"},
+        "attempt": {"$ref": "#/$defs/sequence"},
+        "ordering": {"enum": ["ordered", "incomparable", "conflict"]},
+        "uncertain": {"type": "boolean"}
+      },
+      "if": {"properties": {"ordering": {"enum": ["incomparable", "conflict"]}}},
+      "then": {"properties": {"uncertain": {"const": true}}}
+    },
+    "blackbox_evidence_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "seq"],
+      "properties": {"source_id": {"$ref": "#/$defs/id"}, "seq": {"$ref": "#/$defs/sequence"}}
+    },
+    "blackbox_finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "evidence"],
+      "properties": {
+        "rule": {"$ref": "#/$defs/id"},
+        "evidence": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/blackbox_evidence_ref"},
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true
+        }
+      }
+    },
+    "entropy_edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "kind", "source_id", "start_line", "end_line"],
+      "properties": {
+        "from": {"$ref": "#/$defs/module"},
+        "to": {"$ref": "#/$defs/module"},
+        "kind": {"enum": ["rust_path", "rust_import", "elixir_alias", "elixir_call"]},
+        "source_id": {"$ref": "#/$defs/id"},
+        "start_line": {"$ref": "#/$defs/sequence"},
+        "end_line": {"$ref": "#/$defs/sequence"}
+      }
+    },
+    "entropy_violation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "kind", "source_id", "start_line", "end_line", "rule_id"],
+      "properties": {
+        "from": {"$ref": "#/$defs/module"},
+        "to": {"$ref": "#/$defs/module"},
+        "kind": {"enum": ["rust_path", "rust_import", "elixir_alias", "elixir_call"]},
+        "source_id": {"$ref": "#/$defs/id"},
+        "start_line": {"$ref": "#/$defs/sequence"},
+        "end_line": {"$ref": "#/$defs/sequence"},
+        "rule_id": {"$ref": "#/$defs/id"}
+      }
+    },
+    "entropy_cycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["edges"],
+      "properties": {"edges": {"type": "array", "items": {"$ref": "#/$defs/entropy_edge"}, "minItems": 1}}
+    },
+    "entropy_branch_delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["function_id", "base", "head"],
+      "properties": {
+        "function_id": {"$ref": "#/$defs/id"},
+        "base": {"$ref": "#/$defs/sequence"},
+        "head": {"$ref": "#/$defs/sequence"}
+      }
+    },
+    "entropy_coupling_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["module", "touches", "joint_touches", "union_touches"],
+      "properties": {
+        "module": {"$ref": "#/$defs/module"},
+        "touches": {"$ref": "#/$defs/sequence"},
+        "joint_touches": {"$ref": "#/$defs/sequence"},
+        "union_touches": {"$ref": "#/$defs/sequence"}
+      }
+    },
+    "workflow_state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled", "needs_review"]},
+    "workflow_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step_id", "state", "attempt_count"],
+      "properties": {
+        "step_id": {"$ref": "#/$defs/id"},
+        "state": {"enum": ["blocked", "ready", "running", "succeeded", "failed", "cancelled", "needs_review"]},
+        "attempt_count": {"type": "integer", "minimum": 0, "maximum": 3}
       }
     }
   },
@@ -220,6 +329,177 @@
       "if": {"properties": {"model": {"const": "reservation_once_v1"}}},
       "then": {"properties": {"verification": {"const": "count_committed_effects"}}},
       "else": {"properties": {"verification": {"const": "verify_register_history"}}}
+    },
+    "blackbox_investigate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report_id", "finding_count", "gap_count"],
+      "properties": {
+        "report_id": {"$ref": "#/$defs/id"},
+        "finding_count": {"$ref": "#/$defs/count"},
+        "gap_count": {"$ref": "#/$defs/count"}
+      }
+    },
+    "blackbox_timeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["events"],
+      "properties": {
+        "events": {"type": "array", "items": {"$ref": "#/$defs/blackbox_timeline_event"}, "maxItems": 100},
+        "next_cursor": {"$ref": "#/$defs/cursor"}
+      }
+    },
+    "blackbox_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "seq", "event", "operation_id", "attempt"],
+      "properties": {
+        "source_id": {"$ref": "#/$defs/id"},
+        "seq": {"$ref": "#/$defs/sequence"},
+        "event": {"enum": ["committed", "worker_crashed", "redelivered", "deduplicated"]},
+        "operation_id": {"$ref": "#/$defs/id"},
+        "attempt": {"$ref": "#/$defs/sequence"}
+      }
+    },
+    "blackbox_compare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "added",
+        "removed",
+        "left_rule_revision",
+        "right_rule_revision",
+        "left_coverage",
+        "right_coverage",
+        "truncated"
+      ],
+      "properties": {
+        "added": {"type": "array", "items": {"$ref": "#/$defs/blackbox_finding"}, "maxItems": 100},
+        "removed": {"type": "array", "items": {"$ref": "#/$defs/blackbox_finding"}, "maxItems": 100},
+        "left_rule_revision": {"$ref": "#/$defs/id"},
+        "right_rule_revision": {"$ref": "#/$defs/id"},
+        "left_coverage": {"$ref": "#/$defs/coverage"},
+        "right_coverage": {"$ref": "#/$defs/coverage"},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "entropy_index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index_id", "coverage", "exclusions"],
+      "properties": {
+        "index_id": {"$ref": "#/$defs/id"},
+        "coverage": {"$ref": "#/$defs/coverage"},
+        "exclusions": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}, "maxItems": 100}
+      }
+    },
+    "entropy_impact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report_id", "coverage", "unresolved_edges", "suggested_scenarios", "truncated"],
+      "properties": {
+        "report_id": {"$ref": "#/$defs/id"},
+        "coverage": {"$ref": "#/$defs/coverage"},
+        "unresolved_edges": {"$ref": "#/$defs/count"},
+        "suggested_scenarios": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/id"},
+          "maxItems": 100,
+          "uniqueItems": true
+        },
+        "truncated": {"type": "boolean"}
+      },
+      "if": {"properties": {"coverage": {"const": "complete"}}},
+      "then": {"properties": {"unresolved_edges": {"const": 0}}}
+    },
+    "entropy_explain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["path_found", "no_known_path"]},
+        "path": {"type": "array", "items": {"$ref": "#/$defs/entropy_edge"}, "minItems": 1}
+      },
+      "if": {"properties": {"status": {"const": "path_found"}}},
+      "then": {"required": ["path"]},
+      "else": {"not": {"required": ["path"]}}
+    },
+    "entropy_drift": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "added_violations",
+        "removed_violations",
+        "added_cycles",
+        "removed_cycles",
+        "branch_deltas",
+        "truncated"
+      ],
+      "properties": {
+        "added_violations": {"type": "array", "items": {"$ref": "#/$defs/entropy_violation"}, "maxItems": 100},
+        "removed_violations": {"type": "array", "items": {"$ref": "#/$defs/entropy_violation"}, "maxItems": 100},
+        "added_cycles": {"type": "array", "items": {"$ref": "#/$defs/entropy_cycle"}, "maxItems": 100},
+        "removed_cycles": {"type": "array", "items": {"$ref": "#/$defs/entropy_cycle"}, "maxItems": 100},
+        "branch_deltas": {"type": "array", "items": {"$ref": "#/$defs/entropy_branch_delta"}, "maxItems": 100},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "entropy_coupling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["module", "window", "exclusions", "shallow", "touches", "ranking", "truncated"],
+      "properties": {
+        "module": {"$ref": "#/$defs/module"},
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["first_revision", "last_revision", "eligible_commits"],
+          "properties": {
+            "first_revision": {"$ref": "#/$defs/id"},
+            "last_revision": {"$ref": "#/$defs/id"},
+            "eligible_commits": {"$ref": "#/$defs/count"}
+          }
+        },
+        "exclusions": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}, "maxItems": 100},
+        "shallow": {"type": "boolean"},
+        "touches": {"$ref": "#/$defs/count"},
+        "ranking": {"type": "array", "items": {"$ref": "#/$defs/entropy_coupling_row"}, "maxItems": 100},
+        "truncated": {"type": "boolean"}
+      },
+      "if": {"properties": {"touches": {"const": 0}}},
+      "then": {"properties": {"ranking": {"maxItems": 0}}}
+    },
+    "synapse_submit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "state"],
+      "properties": {"run_id": {"$ref": "#/$defs/id"}, "state": {"$ref": "#/$defs/workflow_state"}}
+    },
+    "synapse_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "state", "attempt_count", "steps"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/id"},
+        "state": {"$ref": "#/$defs/workflow_state"},
+        "attempt_count": {"type": "integer", "minimum": 0, "maximum": 48},
+        "steps": {"type": "array", "items": {"$ref": "#/$defs/workflow_step"}, "maxItems": 16},
+        "next_cursor": {"$ref": "#/$defs/cursor"},
+        "artifact_id": {"$ref": "#/$defs/id"}
+      },
+      "if": {"properties": {"state": {"const": "succeeded"}}},
+      "then": {"required": ["artifact_id"]},
+      "else": {"not": {"required": ["artifact_id"]}}
+    },
+    "synapse_cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "state", "accepted"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/id"},
+        "state": {"$ref": "#/$defs/workflow_state"},
+        "accepted": {"type": "boolean"}
+      }
     }
   },
   "error": {
