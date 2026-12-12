@@ -42,7 +42,7 @@ defmodule Alchemy.Artifact do
     end
   end
 
-  def decode_single_input_envelope(input, kind, producer) do
+  def decode_input_envelope(input, kind, producer, input_count) do
     with {:ok,
           %{
             "schema_version" => 1,
@@ -50,12 +50,14 @@ defmodule Alchemy.Artifact do
             "producer" => ^producer,
             "artifact_id" => artifact,
             "run_id" => run,
-            "input_ids" => [input_id],
+            "input_ids" => input_ids,
             "payload" => payload
           } = envelope}
-         when map_size(envelope) == 7 <- decode(input),
-         true <- artifact != input_id and Enum.all?([artifact, run, input_id], &valid_id?/1) do
-      {:ok, input_id, payload}
+         when map_size(envelope) == 7 and is_list(input_ids) and length(input_ids) == input_count <-
+           decode(input),
+         true <-
+           artifact not in input_ids and Enum.all?([artifact, run | input_ids], &valid_id?/1) do
+      {:ok, input_ids, payload}
     else
       _ -> {:error, :invalid_artifact}
     end

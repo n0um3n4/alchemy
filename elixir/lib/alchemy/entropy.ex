@@ -20,8 +20,8 @@ defmodule Alchemy.Entropy do
 
   @spec validate_impact_envelope(binary()) :: :ok | {:error, :invalid_impact_report}
   def validate_impact_envelope(input) do
-    with {:ok, _diff, payload} <-
-           Artifact.decode_single_input_envelope(input, "impact_report", "entropy"),
+    with {:ok, [_diff], payload} <-
+           Artifact.decode_input_envelope(input, "impact_report", "entropy", 1),
          true <- valid_impact?(payload) do
       :ok
     else
