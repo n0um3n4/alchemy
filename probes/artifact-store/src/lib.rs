@@ -9,7 +9,7 @@ mod capability;
 pub use capability::{AuthorizedCheck, CapabilityPolicy};
 
 const RETENTION_SECONDS: i64 = 24 * 60 * 60;
-const VERDICT_RETENTION_SECONDS: i64 = 7 * RETENTION_SECONDS;
+const DERIVED_RETENTION_SECONDS: i64 = 7 * RETENTION_SECONDS;
 const LEASE_SECONDS: i64 = 30;
 const SWEEP_LIMIT: u32 = 64;
 
@@ -67,6 +67,13 @@ impl SourceKind {
             Self::FailureTrace => ("failure_traces", "trace_read_grants"),
         }
     }
+
+    fn derived_table(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::History => ("verdicts", "history_id", "history_generation"),
+            Self::FailureTrace => ("incident_reports", "trace_id", "trace_generation"),
+        }
+    }
 }
 
 /// A short-lived authorization handle. The store checks access again on use.
@@ -114,18 +121,44 @@ impl ReadLease<'_> {
             "payload": verdict,
         }))
         .map_err(|_| StoreError::Storage)?;
-        Store::validate_capacity(&tx, self.store.quota_bytes, self.scope, id, bytes.len())?;
+        self.insert_derived(&tx, id, &bytes, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record a Blackbox report only after checking its claims and current trace lease.
+    pub fn publish_incident_report(&self, bytes: &[u8], now: i64) -> Result<String> {
+        if self.kind != SourceKind::FailureTrace || self.scope.owner != "blackbox" {
+            return Err(StoreError::InvalidArtifact);
+        }
+        let tx = Transaction::new_unchecked(&self.store.conn, TransactionBehavior::Immediate)?;
+        let trace = self.read(now)?;
+        let (id, trace_id) = alchemy_contracts::check_incident_report_source(bytes, &trace)
+            .map_err(|_| StoreError::InvalidArtifact)?;
+        if trace_id != self.id {
+            return Err(StoreError::Unavailable);
+        }
+        self.insert_derived(&tx, &id, bytes, now)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn insert_derived(&self, tx: &Transaction<'_>, id: &str, bytes: &[u8], now: i64) -> Result<()> {
+        Store::validate_capacity(tx, self.store.quota_bytes, self.scope, id, bytes.len())?;
         let expires_at = now
-            .checked_add(VERDICT_RETENTION_SECONDS)
+            .checked_add(DERIVED_RETENTION_SECONDS)
             .ok_or(StoreError::Storage)?;
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let (table, source_id, source_generation) = self.kind.derived_table();
         tx.execute(
-            "INSERT INTO verdicts (workspace, artifact_id, owner, expires_at, digest, bytes, history_id, history_generation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            &format!(
+                "INSERT INTO {table}
+                 (workspace, artifact_id, owner, expires_at, digest, bytes, {source_id}, {source_generation})
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+            ),
             params![self.scope.workspace, id, self.scope.owner, expires_at, digest.as_slice(),
                 bytes, self.id, self.generation],
         )?;
-        tx.commit()?;
         Ok(())
     }
 }
@@ -184,6 +217,18 @@ impl Store {
                 history_generation INTEGER NOT NULL CHECK (history_generation > 0),
                 PRIMARY KEY (workspace, artifact_id),
                 FOREIGN KEY (workspace, history_id) REFERENCES histories (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS incident_reports (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                digest BLOB NOT NULL CHECK (length(digest) = 32),
+                bytes BLOB CHECK (length(bytes) BETWEEN 1 AND 1048576),
+                trace_id TEXT NOT NULL,
+                trace_generation INTEGER NOT NULL CHECK (trace_generation > 0),
+                PRIMARY KEY (workspace, artifact_id),
+                FOREIGN KEY (workspace, trace_id) REFERENCES failure_traces (workspace, artifact_id)
              ) STRICT;",
         )?;
         Ok(Self {
@@ -258,7 +303,8 @@ impl Store {
         let existing: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM histories WHERE workspace = ?1 AND artifact_id = ?2
                UNION ALL SELECT 1 FROM verdicts WHERE workspace = ?1 AND artifact_id = ?2
-               UNION ALL SELECT 1 FROM failure_traces WHERE workspace = ?1 AND artifact_id = ?2)",
+               UNION ALL SELECT 1 FROM failure_traces WHERE workspace = ?1 AND artifact_id = ?2
+               UNION ALL SELECT 1 FROM incident_reports WHERE workspace = ?1 AND artifact_id = ?2)",
             params![scope.workspace, id],
             |row| row.get(0),
         )?;
@@ -271,6 +317,7 @@ impl Store {
                  SELECT bytes FROM histories WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM verdicts WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM failure_traces WHERE workspace = ?1
+                 UNION ALL SELECT bytes FROM incident_reports WHERE workspace = ?1
              )",
             [&scope.workspace],
             |row| row.get(0),
@@ -284,15 +331,27 @@ impl Store {
 
     /// Resolve the verdict and its input against a single database snapshot.
     pub fn read_verdict(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
+        self.read_derived(SourceKind::History, scope, id, now)
+    }
+
+    /// Resolve the report and its source trace against a single database snapshot.
+    pub fn read_incident_report(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
+        self.read_derived(SourceKind::FailureTrace, scope, id, now)
+    }
+
+    fn read_derived(&self, kind: SourceKind, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
         if !valid_id(id) {
             return Err(StoreError::Unavailable);
         }
         let tx = self.conn.unchecked_transaction()?;
-        let (bytes, digest, history, generation): (Vec<u8>, Vec<u8>, String, i64) = tx
+        let (table, source_id, source_generation) = kind.derived_table();
+        let (bytes, digest, source_ref, generation): (Vec<u8>, Vec<u8>, String, i64) = tx
             .query_row(
-                "SELECT bytes, digest, history_id, history_generation FROM verdicts
-                 WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3 AND expires_at > ?4
-                   AND length(bytes) BETWEEN 1 AND 1048576",
+                &format!(
+                    "SELECT bytes, digest, {source_id}, {source_generation} FROM {table}
+                     WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3 AND expires_at > ?4
+                       AND length(bytes) BETWEEN 1 AND 1048576"
+                ),
                 params![scope.workspace, id, scope.owner, now],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -302,10 +361,15 @@ impl Store {
         if computed.as_slice() != digest {
             return Err(StoreError::Unavailable);
         }
-        self.read_authorized(SourceKind::History, scope, &history, now, Some(generation))?;
-        let (artifact_id, history_id) = alchemy_contracts::check_verdict_envelope(&bytes)
-            .map_err(|_| StoreError::Unavailable)?;
-        if artifact_id != id || history_id != history {
+        let (source, _) = self.read_authorized(kind, scope, &source_ref, now, Some(generation))?;
+        let (artifact_id, source_id) = match kind {
+            SourceKind::History => alchemy_contracts::check_verdict_envelope(&bytes),
+            SourceKind::FailureTrace => {
+                alchemy_contracts::check_incident_report_source(&bytes, &source)
+            }
+        }
+        .map_err(|_| StoreError::Unavailable)?;
+        if artifact_id != id || source_id != source_ref {
             return Err(StoreError::Unavailable);
         }
         tx.commit()?;
@@ -504,7 +568,12 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut released = 0;
-        for table in ["histories", "verdicts", "failure_traces"] {
+        for table in [
+            "histories",
+            "verdicts",
+            "failure_traces",
+            "incident_reports",
+        ] {
             let remaining = SWEEP_LIMIT
                 .saturating_sub(u32::try_from(released).map_err(|_| StoreError::Storage)?);
             if remaining == 0 {
@@ -651,7 +720,7 @@ mod tests {
             .lease_history(&checker, &history, 2)?
             .publish_verdict("verdict", "run", 3)?;
         assert_eq!(
-            writer.sweep_expired(&checker, VERDICT_RETENTION_SECONDS + 3)?,
+            writer.sweep_expired(&checker, DERIVED_RETENTION_SECONDS + 3)?,
             1
         );
         let bytes: Option<Vec<u8>> = writer.conn.query_row(

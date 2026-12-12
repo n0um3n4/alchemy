@@ -10,6 +10,8 @@ History and trace reads use distinct grants and share the workspace quota and ID
 
 The Paradox principal can publish a v1 reservation verdict from a history lease. Publication rechecks access, derives the verdict from the stored bytes, and writes its lineage in one transaction. The verdict shares the workspace quota and ID namespace. A read checks the original grant generation and the source history again, so revocation or expiry makes the stored verdict unavailable. The history keeps its original retention deadline.
 
+The Blackbox principal can publish a v1 incident report with a current trace lease. Before writing the original report bytes, the store checks the declared source, actual gaps, and the committed events cited by each finding. A report read verifies its digest and repeats the trace and grant checks in the same snapshot. Grant revocation or renewal invalidates reports tied to the earlier grant. The incident report table also opens additively, and its bytes count against the same workspace quota.
+
 Run `cargo test --locked -p alchemy-artifact-store-probe` for isolated database checks covering reopen, wrong scope, wrong producer, duplicate ID, expiry, digest mismatch, quota and interrupted publication. [SQLite transaction APIs in rusqlite](https://docs.rs/rusqlite/0.44.0/rusqlite/struct.Connection.html#method.transaction_with_behavior)
 
 M1.2 remains open for storage design review, the remaining artifact kinds and their lineage, and limits for grant metadata, tombstones and on-disk usage. The probe uses an operator-provisioned private directory and handles synthetic data only.
