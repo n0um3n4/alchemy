@@ -1,0 +1,177 @@
+{
+  "schema_version": 1,
+  "status": "proposed",
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^A-Za-z0-9_-]"}},
+    "cursor": {"type": "string", "minLength": 1, "maxLength": 512, "not": {"pattern": "[^A-Za-z0-9_.~-]"}},
+    "module": {"type": "string", "minLength": 1, "maxLength": 128, "not": {"pattern": "[^A-Za-z0-9_.:-]"}},
+    "sequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "seed": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "variant": {"enum": ["naive", "idempotent"]}
+  },
+  "tools": {
+    "ackcident_list_scenarios": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "ackcident_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scenario", "variant", "seed", "request_key"],
+      "properties": {
+        "scenario": {"$ref": "#/$defs/id"},
+        "variant": {"$ref": "#/$defs/variant"},
+        "seed": {"$ref": "#/$defs/seed"},
+        "request_key": {"$ref": "#/$defs/id"},
+        "backend": {"$ref": "#/$defs/id"}
+      }
+    },
+    "ackcident_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id"],
+      "properties": {"run_id": {"$ref": "#/$defs/id"}}
+    },
+    "ackcident_replay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "variant", "request_key"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/id"},
+        "variant": {"$ref": "#/$defs/variant"},
+        "request_key": {"$ref": "#/$defs/id"}
+      }
+    },
+    "ackcident_cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id"],
+      "properties": {"run_id": {"$ref": "#/$defs/id"}}
+    },
+    "ackcident_minimize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "request_key"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/id"},
+        "request_key": {"$ref": "#/$defs/id"}
+      }
+    },
+    "ackcident_export_regression": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id"],
+      "properties": {"run_id": {"$ref": "#/$defs/id"}}
+    },
+    "paradox_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["history_id"],
+      "properties": {"history_id": {"$ref": "#/$defs/id"}}
+    },
+    "paradox_explain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict_id"],
+      "properties": {"verdict_id": {"$ref": "#/$defs/id"}}
+    },
+    "blackbox_investigate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id"],
+      "properties": {"source_id": {"$ref": "#/$defs/id"}}
+    },
+    "blackbox_timeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report_id"],
+      "properties": {
+        "report_id": {"$ref": "#/$defs/id"},
+        "cursor": {"$ref": "#/$defs/cursor"}
+      }
+    },
+    "blackbox_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report_id", "source_id", "seq"],
+      "properties": {
+        "report_id": {"$ref": "#/$defs/id"},
+        "source_id": {"$ref": "#/$defs/id"},
+        "seq": {"$ref": "#/$defs/sequence"}
+      }
+    },
+    "blackbox_compare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["left_report_id", "right_report_id"],
+      "properties": {
+        "left_report_id": {"$ref": "#/$defs/id"},
+        "right_report_id": {"$ref": "#/$defs/id"}
+      }
+    },
+    "entropy_index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshot_id"],
+      "properties": {"snapshot_id": {"$ref": "#/$defs/id"}}
+    },
+    "entropy_impact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["diff_id"],
+      "properties": {"diff_id": {"$ref": "#/$defs/id"}}
+    },
+    "entropy_explain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report_id", "module"],
+      "properties": {
+        "report_id": {"$ref": "#/$defs/id"},
+        "module": {"$ref": "#/$defs/module"}
+      }
+    },
+    "entropy_drift": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["diff_id", "policy_id"],
+      "properties": {
+        "diff_id": {"$ref": "#/$defs/id"},
+        "policy_id": {"$ref": "#/$defs/id"}
+      }
+    },
+    "entropy_coupling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["history_id", "module"],
+      "properties": {
+        "history_id": {"$ref": "#/$defs/id"},
+        "module": {"$ref": "#/$defs/module"}
+      }
+    },
+    "synapse_submit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "input_id", "request_key"],
+      "properties": {
+        "profile": {"$ref": "#/$defs/id"},
+        "input_id": {"$ref": "#/$defs/id"},
+        "request_key": {"$ref": "#/$defs/id"}
+      }
+    },
+    "synapse_status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id"],
+      "properties": {
+        "run_id": {"$ref": "#/$defs/id"},
+        "cursor": {"$ref": "#/$defs/cursor"}
+      }
+    },
+    "synapse_cancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id"],
+      "properties": {"run_id": {"$ref": "#/$defs/id"}}
+    }
+  }
+}
