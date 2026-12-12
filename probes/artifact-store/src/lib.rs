@@ -1,4 +1,4 @@
-//! Embedded M1.2 storage experiment for synthetic reservation evidence.
+//! Embedded M1.2 storage experiment for synthetic evidence.
 //! The host supplies the scope, private database location, quota, and clock.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -54,24 +54,56 @@ pub struct Store {
     quota_bytes: i64,
 }
 
+/// A snapshot delta supplied by the host's scoped source registry.
+pub struct RegisteredDelta<'a> {
+    pub workspace: &'a str,
+    pub base: &'a str,
+    pub head: &'a str,
+    pub files: &'a [&'a str],
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SourceKind {
     History,
     FailureTrace,
+    GitDiff,
 }
 
 impl SourceKind {
+    fn producer(self) -> &'static str {
+        match self {
+            Self::History | Self::FailureTrace => "ackcident",
+            Self::GitDiff => "importer",
+        }
+    }
+
     fn tables(self) -> (&'static str, &'static str) {
         match self {
             Self::History => ("histories", "history_read_grants"),
             Self::FailureTrace => ("failure_traces", "trace_read_grants"),
+            Self::GitDiff => ("git_diffs", "diff_read_grants"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DerivedKind {
+    Verdict,
+    IncidentReport,
+}
+
+impl DerivedKind {
+    fn source(self) -> SourceKind {
+        match self {
+            Self::Verdict => SourceKind::History,
+            Self::IncidentReport => SourceKind::FailureTrace,
         }
     }
 
-    fn derived_table(self) -> (&'static str, &'static str, &'static str) {
+    fn columns(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::History => ("verdicts", "history_id", "history_generation"),
-            Self::FailureTrace => ("incident_reports", "trace_id", "trace_generation"),
+            Self::Verdict => ("verdicts", "history_id", "history_generation"),
+            Self::IncidentReport => ("incident_reports", "trace_id", "trace_generation"),
         }
     }
 }
@@ -121,7 +153,7 @@ impl ReadLease<'_> {
             "payload": verdict,
         }))
         .map_err(|_| StoreError::Storage)?;
-        self.insert_derived(&tx, id, &bytes, now)?;
+        self.insert_derived(&tx, DerivedKind::Verdict, id, &bytes, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -138,18 +170,25 @@ impl ReadLease<'_> {
         if trace_id != self.id {
             return Err(StoreError::Unavailable);
         }
-        self.insert_derived(&tx, &id, bytes, now)?;
+        self.insert_derived(&tx, DerivedKind::IncidentReport, &id, bytes, now)?;
         tx.commit()?;
         Ok(id)
     }
 
-    fn insert_derived(&self, tx: &Transaction<'_>, id: &str, bytes: &[u8], now: i64) -> Result<()> {
+    fn insert_derived(
+        &self,
+        tx: &Transaction<'_>,
+        kind: DerivedKind,
+        id: &str,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<()> {
         Store::validate_capacity(tx, self.store.quota_bytes, self.scope, id, bytes.len())?;
         let expires_at = now
             .checked_add(DERIVED_RETENTION_SECONDS)
             .ok_or(StoreError::Storage)?;
         let digest: [u8; 32] = Sha256::digest(bytes).into();
-        let (table, source_id, source_generation) = self.kind.derived_table();
+        let (table, source_id, source_generation) = kind.columns();
         tx.execute(
             &format!(
                 "INSERT INTO {table}
@@ -229,6 +268,24 @@ impl Store {
                 trace_generation INTEGER NOT NULL CHECK (trace_generation > 0),
                 PRIMARY KEY (workspace, artifact_id),
                 FOREIGN KEY (workspace, trace_id) REFERENCES failure_traces (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS git_diffs (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                digest BLOB NOT NULL CHECK (length(digest) = 32),
+                bytes BLOB CHECK (length(bytes) BETWEEN 1 AND 1048576),
+                PRIMARY KEY (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS diff_read_grants (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                reader TEXT NOT NULL,
+                generation INTEGER NOT NULL CHECK (generation > 0),
+                expires_at INTEGER,
+                PRIMARY KEY (workspace, artifact_id, reader),
+                FOREIGN KEY (workspace, artifact_id) REFERENCES git_diffs (workspace, artifact_id)
              ) STRICT;",
         )?;
         Ok(Self {
@@ -240,12 +297,36 @@ impl Store {
     /// Commit the original bytes and their digest together. Incoming IDs name
     /// synthetic fixtures and never participate in filesystem resolution.
     pub fn publish_history(&mut self, scope: &Scope, bytes: &[u8], now: i64) -> Result<String> {
-        self.publish_source(SourceKind::History, scope, bytes, now)
+        self.publish_source(SourceKind::History, scope, bytes, now, |bytes| {
+            alchemy_contracts::check_history_envelope(bytes).map(|(id, _)| id)
+        })
     }
 
     /// Commit a validated ACKcident failure trace with its original bytes.
     pub fn publish_trace(&mut self, scope: &Scope, bytes: &[u8], now: i64) -> Result<String> {
-        self.publish_source(SourceKind::FailureTrace, scope, bytes, now)
+        self.publish_source(
+            SourceKind::FailureTrace,
+            scope,
+            bytes,
+            now,
+            alchemy_contracts::failure_trace_id,
+        )
+    }
+
+    /// Publish only a Git diff that matches the importer's registered delta.
+    pub fn publish_git_diff(
+        &mut self,
+        scope: &Scope,
+        bytes: &[u8],
+        delta: &RegisteredDelta<'_>,
+        now: i64,
+    ) -> Result<String> {
+        if scope.workspace != delta.workspace {
+            return Err(StoreError::Unavailable);
+        }
+        self.publish_source(SourceKind::GitDiff, scope, bytes, now, |bytes| {
+            alchemy_contracts::check_git_diff_delta(bytes, delta.base, delta.head, delta.files)
+        })
     }
 
     fn publish_source(
@@ -254,17 +335,12 @@ impl Store {
         scope: &Scope,
         bytes: &[u8],
         now: i64,
+        validate: impl FnOnce(&[u8]) -> std::result::Result<String, &'static str>,
     ) -> Result<String> {
-        if scope.owner != "ackcident" {
+        if scope.owner != kind.producer() {
             return Err(StoreError::InvalidArtifact);
         }
-        let artifact_id = match kind {
-            SourceKind::History => {
-                alchemy_contracts::check_history_envelope(bytes).map(|(id, _)| id)
-            }
-            SourceKind::FailureTrace => alchemy_contracts::failure_trace_id(bytes),
-        }
-        .map_err(|_| StoreError::InvalidArtifact)?;
+        let artifact_id = validate(bytes).map_err(|_| StoreError::InvalidArtifact)?;
         let expires_at = now
             .checked_add(RETENTION_SECONDS)
             .ok_or(StoreError::Storage)?;
@@ -304,7 +380,8 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM histories WHERE workspace = ?1 AND artifact_id = ?2
                UNION ALL SELECT 1 FROM verdicts WHERE workspace = ?1 AND artifact_id = ?2
                UNION ALL SELECT 1 FROM failure_traces WHERE workspace = ?1 AND artifact_id = ?2
-               UNION ALL SELECT 1 FROM incident_reports WHERE workspace = ?1 AND artifact_id = ?2)",
+               UNION ALL SELECT 1 FROM incident_reports WHERE workspace = ?1 AND artifact_id = ?2
+               UNION ALL SELECT 1 FROM git_diffs WHERE workspace = ?1 AND artifact_id = ?2)",
             params![scope.workspace, id],
             |row| row.get(0),
         )?;
@@ -318,6 +395,7 @@ impl Store {
                  UNION ALL SELECT bytes FROM verdicts WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM failure_traces WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM incident_reports WHERE workspace = ?1
+                 UNION ALL SELECT bytes FROM git_diffs WHERE workspace = ?1
              )",
             [&scope.workspace],
             |row| row.get(0),
@@ -331,20 +409,26 @@ impl Store {
 
     /// Resolve the verdict and its input against a single database snapshot.
     pub fn read_verdict(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
-        self.read_derived(SourceKind::History, scope, id, now)
+        self.read_derived(DerivedKind::Verdict, scope, id, now)
     }
 
     /// Resolve the report and its source trace against a single database snapshot.
     pub fn read_incident_report(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
-        self.read_derived(SourceKind::FailureTrace, scope, id, now)
+        self.read_derived(DerivedKind::IncidentReport, scope, id, now)
     }
 
-    fn read_derived(&self, kind: SourceKind, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
+    fn read_derived(
+        &self,
+        kind: DerivedKind,
+        scope: &Scope,
+        id: &str,
+        now: i64,
+    ) -> Result<Vec<u8>> {
         if !valid_id(id) {
             return Err(StoreError::Unavailable);
         }
         let tx = self.conn.unchecked_transaction()?;
-        let (table, source_id, source_generation) = kind.derived_table();
+        let (table, source_id, source_generation) = kind.columns();
         let (bytes, digest, source_ref, generation): (Vec<u8>, Vec<u8>, String, i64) = tx
             .query_row(
                 &format!(
@@ -361,10 +445,11 @@ impl Store {
         if computed.as_slice() != digest {
             return Err(StoreError::Unavailable);
         }
-        let (source, _) = self.read_authorized(kind, scope, &source_ref, now, Some(generation))?;
+        let (source, _) =
+            self.read_authorized(kind.source(), scope, &source_ref, now, Some(generation))?;
         let (artifact_id, source_id) = match kind {
-            SourceKind::History => alchemy_contracts::check_verdict_envelope(&bytes),
-            SourceKind::FailureTrace => {
+            DerivedKind::Verdict => alchemy_contracts::check_verdict_envelope(&bytes),
+            DerivedKind::IncidentReport => {
                 alchemy_contracts::check_incident_report_source(&bytes, &source)
             }
         }
@@ -387,6 +472,11 @@ impl Store {
             .map(|(bytes, _)| bytes)
     }
 
+    pub fn read_git_diff(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
+        self.read_authorized(SourceKind::GitDiff, scope, id, now, None)
+            .map(|(bytes, _)| bytes)
+    }
+
     pub fn lease_history<'a>(
         &'a self,
         scope: &'a Scope,
@@ -403,6 +493,15 @@ impl Store {
         now: i64,
     ) -> Result<ReadLease<'a>> {
         self.lease_source(SourceKind::FailureTrace, scope, id, now)
+    }
+
+    pub fn lease_git_diff<'a>(
+        &'a self,
+        scope: &'a Scope,
+        id: &'a str,
+        now: i64,
+    ) -> Result<ReadLease<'a>> {
+        self.lease_source(SourceKind::GitDiff, scope, id, now)
     }
 
     fn lease_source<'a>(
@@ -449,6 +548,17 @@ impl Store {
         expires_at: i64,
     ) -> Result<()> {
         self.grant_source_read(SourceKind::FailureTrace, owner, reader, id, now..expires_at)
+    }
+
+    pub fn grant_git_diff_read(
+        &self,
+        owner: &Scope,
+        reader: &Scope,
+        id: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<()> {
+        self.grant_source_read(SourceKind::GitDiff, owner, reader, id, now..expires_at)
     }
 
     fn grant_source_read(
@@ -499,6 +609,10 @@ impl Store {
 
     pub fn revoke_trace_read(&self, owner: &Scope, reader: &Scope, id: &str) -> Result<()> {
         self.revoke_source_read(SourceKind::FailureTrace, owner, reader, id)
+    }
+
+    pub fn revoke_git_diff_read(&self, owner: &Scope, reader: &Scope, id: &str) -> Result<()> {
+        self.revoke_source_read(SourceKind::GitDiff, owner, reader, id)
     }
 
     fn revoke_source_read(
@@ -573,6 +687,7 @@ impl Store {
             "verdicts",
             "failure_traces",
             "incident_reports",
+            "git_diffs",
         ] {
             let remaining = SWEEP_LIMIT
                 .saturating_sub(u32::try_from(released).map_err(|_| StoreError::Storage)?);
