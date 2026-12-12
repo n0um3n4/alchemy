@@ -13,6 +13,7 @@ from agent_run_vectors import agent_run_envelopes
 from demo import ROOT, fixtures
 from entropy_vectors import git_diff_envelopes, impact_report_envelopes
 from incident_report_vectors import incident_report_envelopes
+from register_history_vectors import SCHEMA as REGISTER_HISTORY_SCHEMA, register_history_envelopes
 
 
 HISTORY_REJECTIONS = (
@@ -21,6 +22,7 @@ HISTORY_REJECTIONS = (
 REJECTIONS = {
     "history-payload": HISTORY_REJECTIONS,
     "history": (b"invalid_history_envelope\n", *HISTORY_REJECTIONS),
+    "register_history": (b"invalid_register_history\n",),
     "verdict": (b"invalid_verdict_envelope\n", b"invalid_verdict\n"),
     "failure_trace": (b"invalid_trace\n",),
     "incident_report": (b"invalid_incident_report\n",),
@@ -415,7 +417,8 @@ def write_report(path, adapter, checks):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "kind", choices=("history", "verdict", "failure_trace", "incident_report", "entropy", "agent_run"),
+        "kind", choices=("history", "register_history", "verdict", "failure_trace", "incident_report",
+                         "entropy", "agent_run"),
         nargs="?",
     )
     parser.add_argument("--report", type=Path, help="Write observations to a JSON report")
@@ -430,6 +433,7 @@ def main():
         checks["history-payload"] = compare("history payload", "history-payload", adapter, history)
         checks["history"] = compare("history envelope", "history", adapter, list(history_envelopes(history)))
     for group, mode, label, vectors in (
+        ("register_history", "register_history", "single-register history envelope", register_history_envelopes),
         ("verdict", "verdict", "verdict envelope", verdict_envelopes),
         ("failure_trace", "failure_trace", "failure trace envelope", failure_trace_envelopes),
         ("incident_report", "incident_report", "incident report envelope", incident_report_envelopes),
@@ -439,6 +443,8 @@ def main():
     ):
         if args.kind in (None, group):
             checks[mode] = compare(label, mode, adapter, list(vectors()))
+    if "register_history" in checks:
+        checks["register_history"]["schema_sha256"] = digest(REGISTER_HISTORY_SCHEMA)
     if args.report is not None:
         write_report(args.report, adapter, checks)
         print(f"Wrote artifact compatibility report to {args.report}.")
