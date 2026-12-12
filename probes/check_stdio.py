@@ -140,6 +140,12 @@ async def exercise(label, command, cwd, version):
         boundary = await receive(process)
         assert boundary["id"] == 13 and boundary["result"]["structuredContent"] == expected
 
+        # A syntactically complete object still needs a newline to be a frame.
+        tail = json.dumps({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": call}).encode()
+        if version == LEGACY:
+            tail = tail.ljust(MAX_FRAME, b" ")
+        process.stdin.write(tail)
+        await asyncio.wait_for(process.stdin.drain(), TIMEOUT)
         process.stdin.close()
         remaining, stderr = await asyncio.wait_for(process.communicate(), TIMEOUT)
         assert process.returncode == 0, (label, version, process.returncode, stderr)
@@ -148,17 +154,17 @@ async def exercise(label, command, cwd, version):
         if process.returncode is None:
             process.kill()
             await process.wait()
-    print(f"{label} {version}: lifecycle, call, duplicate-key rejection, deadline, cancellation and EOF passed")
+    print(f"{label} {version}: lifecycle, call, duplicate-key rejection, deadline, cancellation and partial EOF passed")
 
 
-async def exercise_frame_limit(label, command, cwd):
+async def exercise_frame_limit(label, command, cwd, delimiter):
     process = await asyncio.create_subprocess_exec(
         *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
         stdout, stderr = await asyncio.wait_for(
-            process.communicate(b"x" * (MAX_FRAME + 1) + b"\n"), TIMEOUT,
+            process.communicate(b"x" * (MAX_FRAME + 1) + delimiter), TIMEOUT,
         )
         assert (process.returncode, stderr) == (1, b"probe_invalid_frame\n"), stderr
         assert stdout == b"", stdout
@@ -166,7 +172,8 @@ async def exercise_frame_limit(label, command, cwd):
         if process.returncode is None:
             process.kill()
             await process.wait()
-    print(f"{label}: rejected an oversized frame with a bounded diagnostic")
+    ending = "at newline" if delimiter else "at EOF"
+    print(f"{label}: rejected an oversized frame {ending} with a bounded diagnostic")
 
 
 async def main():
@@ -178,7 +185,8 @@ async def main():
     for label, command, cwd in servers:
         for version in (MODERN, LEGACY):
             await exercise(label, command, cwd, version)
-        await exercise_frame_limit(label, command, cwd)
+        for delimiter in (b"\n", b""):
+            await exercise_frame_limit(label, command, cwd, delimiter)
 
 
 if __name__ == "__main__":
