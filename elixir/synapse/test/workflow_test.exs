@@ -18,7 +18,12 @@ defmodule Alchemy.Synapse.WorkflowTest do
         id: :db
       )
 
-    Postgrex.query!(conn, "TRUNCATE synapse_events, synapse_tasks, synapse_runs", [])
+    Postgrex.query!(
+      conn,
+      "TRUNCATE synapse_dispatches, synapse_events, synapse_tasks, synapse_runs",
+      []
+    )
+
     tasks = start_supervised!({Task.Supervisor, max_children: 5})
     budget = start_supervised!({Budget, Profile.budget()})
     caller = self()

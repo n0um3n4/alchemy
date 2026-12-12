@@ -20,7 +20,13 @@ defmodule Alchemy.Synapse.SubmissionsTest do
     ]
 
     conn = start_supervised!({Postgrex, opts}, id: :db)
-    Postgrex.query!(conn, "TRUNCATE synapse_events, synapse_tasks, synapse_runs", [])
+
+    Postgrex.query!(
+      conn,
+      "TRUNCATE synapse_dispatches, synapse_events, synapse_tasks, synapse_runs",
+      []
+    )
+
     %{conn: conn, opts: opts}
   end
 

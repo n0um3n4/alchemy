@@ -53,3 +53,9 @@ Use `synapse stdio-queue SOCKET WORKSPACE ACTOR INPUT_ID...` for a frontend that
 The three-process beta test uses one private, socket-only PostgreSQL instance on a single host. Run `make test-synapse-leases` to stop the original worker before dispatch, during execution and after completion. The report in `dist/syn-2-leases.json` includes the durable states, lease generations and observed recovery times. `make test-synapse` also verifies stale result rejection while the replacement worker owns the lease.
 
 For an existing lab, drain the older processes and apply `priv/leases.sql` as the database owner before starting the beta. Fresh lab installs include the columns in `priv/submissions.sql`. Preserve the database when rolling back, stop the beta workers, and drain their leases before restarting the earlier compatible executable.
+
+## Synthetic destination timeouts
+
+To enable the lab effect profiles, place `--effects` before the input IDs on the frontend and its eligible workers. `inventory_deduplicated` uses a stable key for the count step and retries ambiguous timeouts at most twice. `inventory_unprotected` records the attempt before sending it and reports `needs_review` when its outcome is ambiguous. Read-only workers claim only profiles registered in their own configuration. The lab destination records its effect in a separate PostgreSQL transaction.
+
+Apply `priv/effects.sql` to an existing disposable beta database before starting the updated worker. Fresh installs include the tables. `make test-synapse-effects` checks the before- and after-recording timeouts and writes independent effect totals to `dist/syn-2-effects.json`. Drain the workers before rolling back and preserve the dispatch records so unresolved effects can be reconciled.

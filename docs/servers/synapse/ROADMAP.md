@@ -28,8 +28,9 @@ M3 adds two more nodes and realistic failure conditions. Publish a repeatable se
 - [x] **SYN-2.1** As a platform operator, I can recover work after a worker disappears.
   - Stop nodes before dispatch, after dispatch and after durable completion. Force a late completion from the former owner. Assert that the current lease wins and completed steps stay complete.
   - `make test-synapse-leases` runs three independent BEAM processes against socket-only PostgreSQL and records the three takeover timelines in `dist/syn-2-leases.json`. `make test-synapse` exercises the stale completion while a replacement owns the live lease.
-- [ ] **SYN-2.2** As a workflow author, I can distinguish safe retries from ambiguous effects.
+- [x] **SYN-2.2** As a workflow author, I can distinguish safe retries from ambiguous effects.
   - Inject timeouts before and after a synthetic destination records a request. Verify one logical effect with destination deduplication and a visible review state for an unprotected destination.
+  - `make test-synapse-effects` exercises the four timeout controls against a disposable destination transaction and records the counts and MCP capability check in `dist/syn-2-effects.json`.
 - [ ] **SYN-2.3** As a developer, I can identify why a job is waiting without reading its prompt.
   - Check trace events for queue delay, memory pressure, model choice, attempt number and deadline. Scan logs, metrics, errors and exported artifacts for synthetic secret markers. Require zero matches.
 - [ ] **SYN-2.4** As a maintainer, I can validate a real local inference adapter.
