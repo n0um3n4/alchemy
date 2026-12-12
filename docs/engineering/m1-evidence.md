@@ -1,4 +1,6 @@
-# M1 qualification candidate
+# M1 qualification record
+
+The repository maintainer accepted candidate `61d6149` for the M2 prototypes. Its clean Linux run passed `make ci` and `make test-probe`. The accepted baseline covers the two negotiated revisions, the v1 artifact and tool catalogs, the embedded local store, and the host-owned capability policy. The authority review for release remains in M5. [Candidate CI](https://github.com/n0um3n4/alchemy/actions/runs/49017815376) · [M0 corpus record](m0-evidence.md#m03-synthetic-corpus)
 
 Run `make ci` and `make test-probe` from the candidate checkout. Fetch the locked Elixir probe dependencies from `probes/elixir` before running the stdio checks. Export the evidence with `make fixture-inventory artifact-compat-report probe-transcripts`. The three reports under `dist/` record fixture provenance, cross-language acceptance and the verified stdio exchanges. [Setup](../../README.md#run-the-offline-example) · [CI workflow](../../.github/workflows/ci.yml)
 
@@ -20,4 +22,4 @@ Run `make ci` and `make test-probe` from the candidate checkout. Fetch the locke
 | Entropy | Registered diff and impact references, coverage flags, and scenario suggestions backed by a host-supplied map. | [RFC](../servers/entropy/RFC.md) · [ADR](../servers/entropy/ADR.md) |
 | Synapse | Named profile submission, run polling and cancellation contracts, and a successful investigation artifact tied to authorized source and report references. | [RFC](../servers/synapse/RFC.md) · [ADR](../servers/synapse/ADR.md) |
 
-The entry gate requires the data owner's approval of the M0.3 corpus. The protocol and product owners review the proposed decisions, schemas and both SDK transcripts for M1 exit. The authority decision calls for a platform owner and an independent reviewer. Product plans cover the installation and runtime checks for the five actual servers. [M0 record](m0-evidence.md) · [Design index](../INDEX.md) · [Roadmap](../../ROADMAP.md)
+The product plans govern installation and runtime qualification in M2. Use the supported contract profiles and the reviewed synthetic corpus as inputs to those checks. [Design index](../INDEX.md) · [Roadmap](../../ROADMAP.md)

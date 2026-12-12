@@ -66,18 +66,18 @@ Entry requires a maintainer and a clean checkout. The included scaffolding is a 
 
 Entry requires M0. Use the [suite RFCs](docs/INDEX.md) to resolve interface changes before generating bindings.
 
-- [ ] **M1.1** As a client author, I can discover and call one test tool in both languages.
+- [x] **M1.1** As a client author, I can discover and call one test tool in both languages.
   - Exercise both agreed MCP versions with two independent clients. Replay unsupported version, malformed call, partial input, EOF, cancellation and request timeout. Verify stdout contains protocol messages only.
-- [ ] **M1.2** As a server developer, I can read or write an owned artifact without accepting a client path.
+- [x] **M1.2** As a server developer, I can read or write an owned artifact without accepting a client path.
   - Build the scoped store and validators. Test a wrong owner, duplicate ID, edited digest, expired reference, quota exhaustion, partial write and interrupted cleanup. Reject every invalid read without disclosing object existence.
-- [ ] **M1.3** As a schema maintainer, I can detect incompatible releases.
+- [x] **M1.3** As a schema maintainer, I can detect incompatible releases.
   - Review each product RFC and ADR. Pin tool names and schemas, generate a compatibility report from Rust and Elixir, and require identical outcomes over at least 25 valid and 25 invalid vectors per supported artifact kind.
-- [ ] **M1.4** As a developer, I can diagnose a failed operation without logging its input.
+- [x] **M1.4** As a developer, I can diagnose a failed operation without logging its input.
   - Implement common error codes, bounded summaries, request keys, correlation IDs and a redacted event exporter. Repeat one request after a lost response and one after a changed payload. Assert one effect and one conflict respectively.
-- [ ] **M1.5** As a platform operator, I can deny a dangerous capability by default.
+- [x] **M1.5** As a platform operator, I can deny a dangerous capability by default.
   - Publish an explicit capability matrix. Verify unregistered adapters, arbitrary paths, unapproved network destinations and cross-scope access are rejected before scheduling any work.
 
-**Exit** Approve versioned schemas and wire transcripts from both SDKs. The bundled duplication profile covers only one use case. Expand it to all accepted tools and examples before closing M1.
+**Exit** Approve versioned schemas and wire transcripts from both SDKs. The bundled duplication profile covers only one use case. Expand it to all accepted tools and examples before closing M1. See the [M1 qualification record](docs/engineering/m1-evidence.md).
 
 ## M2 Deliver a prototype of each server
 

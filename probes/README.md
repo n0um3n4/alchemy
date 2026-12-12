@@ -29,7 +29,7 @@ Both probes discard a final unframed fragment of up to 1 MiB and exit cleanly on
 
 Run `make probe-transcripts` to save the Python client's verified exchanges to `dist/probe-transcripts.json`. The report includes contract and example digests, input chunks, output lines, stderr diagnostics, EOF and exit codes. Large chunks and discarded replies are recorded by byte count and SHA-256 digest. The reservation cases also record the committed effect and request counts. The capture uses the test-only synthetic inputs from the harness.
 
-M1.1 remains open for shared transport review. The [first sprint](../docs/engineering/first-sprint.md) requires M0 completion before merging M1 implementation.
+The [M1 qualification record](../docs/engineering/m1-evidence.md) binds the accepted shared transport to a tested candidate.
 
 ## M1.3 product contract fixtures
 

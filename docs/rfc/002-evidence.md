@@ -1,6 +1,6 @@
 # RFC ALC-002 • Versioned evidence across Rust and Elixir
 
-**Status** Proposed · **Decision** M1 · **Reviewers** Storage and product maintainers
+**Status** Accepted at M1 with the embedded profile for the M2 prototypes. [Qualification record](../engineering/m1-evidence.md)
 
 ## Motivation and first profile
 
@@ -45,7 +45,7 @@ For the single-host profile use a private, per-workspace artifact directory and 
 
 Large Blackbox indexes and Entropy source trees remain behind their own import registries. For distributed Synapse, the local coordinator owns the store and publishes results. Persist task ownership in PostgreSQL. Remote workers get only authorized task descriptors and submit bounded results. A remote database connection does not grant filesystem access.
 
-### Embedded profile under review
+### Embedded prototype profile
 
 The [synthetic probe](../../probes/artifact-store/README.md) implements the embedded profile with SQLite. One transaction commits the validated bytes, digest and lineage. The store retains reserved IDs and grant generations and checks both row limits and payload quota during admission. Every connection applies the persisted main database page limit. A volume quota can cover the database, journals and temporary files together. Review the embedded profile against the same scope, recovery and evidence criteria as the file and catalog profile.
 

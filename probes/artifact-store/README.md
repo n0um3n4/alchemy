@@ -28,4 +28,4 @@ Synapse can lease a failure trace and the Blackbox report that cites it after an
 
 Run `cargo test --locked -p alchemy-artifact-store-probe` for isolated database checks covering reopen, wrong scope, wrong producer, duplicate ID, expiry, digest mismatch, quota and interrupted publication. [SQLite transaction APIs in rusqlite](https://docs.rs/rusqlite/0.44.0/rusqlite/struct.Connection.html#method.transaction_with_behavior)
 
-M1.2 remains open for storage design review. The embedded probe covers all seven artifact kinds in the synthetic duplication profile. It uses an operator-provisioned private directory.
+The embedded store covers all seven artifact kinds in the synthetic duplication profile. It uses an operator-provisioned private directory and is the accepted store for the M2 prototypes. [Qualification record](../../docs/engineering/m1-evidence.md)

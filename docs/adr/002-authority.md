@@ -1,6 +1,6 @@
 # ADR ALC-002 • Keep authority outside model-generated input
 
-**Status** Proposed for M1 · **Reviewers** Platform owner and independent reviewer
+**Status** Accepted at M1 for host-owned prototypes. **Review roles** Platform owner and independent reviewer. [Qualification record](../engineering/m1-evidence.md)
 
 ## Context
 
@@ -18,4 +18,4 @@ Passing arbitrary commands or endpoints would shorten demo setup and hamper reli
 
 Use one private SQLite database for the [synthetic probe](../../probes/artifact-store/README.md). Keeping bytes and lineage together gives publication and quota admission a single commit boundary. The store checks grant generations within that boundary and reserves old IDs after their payloads expire.
 
-Separate artifact files and a catalog support independently managed payload storage. Their publication protocol needs to reconcile files left after an interrupted catalog commit. The embedded profile has a database size ceiling and a filesystem budget for auxiliary files. Treat the embedded implementation as a candidate for storage review under [ALC-002](../rfc/002-evidence.md).
+Separate artifact files and a catalog support independently managed payload storage. Their publication protocol needs to reconcile files left after an interrupted catalog commit. The embedded profile has a database size ceiling and a filesystem budget for auxiliary files. Use the embedded profile for the M2 prototypes under the accepted [evidence RFC](../rfc/002-evidence.md).

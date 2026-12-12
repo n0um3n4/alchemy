@@ -1,4 +1,4 @@
-# M1.5 proposed capability policy
+# M1.5 prototype capability policy
 
 The host binds each stdio connection to a workspace and principal. An operator enables the exact operation and its policy in that scope. Every evidence access checks the reference, lineage and current authorization. Default admission denies operations without a grant.
 
