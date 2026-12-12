@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir test-probe test-tool-contracts build-artifact-compat test-artifact-compat test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir test-probe test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -78,6 +78,9 @@ build-artifact-compat: build
 
 test-artifact-compat: build-artifact-compat ## Compare Rust and Elixir acceptance for the artifact corpus
 	$(PYTHON) scripts/check_artifact_compat.py
+
+artifact-compat-report: build-artifact-compat ## Write observed artifact compatibility results to dist/
+	$(PYTHON) scripts/check_artifact_compat.py --report dist/artifact-compatibility.json
 
 test-history-compat: build-artifact-compat ## Compare Rust and Elixir history payload and envelope acceptance
 	$(PYTHON) scripts/check_artifact_compat.py history
