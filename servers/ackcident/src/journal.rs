@@ -5,6 +5,8 @@ use alchemy_contracts::tool_failure::FailureCode;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
+use crate::recipe::Recipe;
+
 const CAPACITY: u32 = 1024;
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 
@@ -35,6 +37,7 @@ impl Journal {
             .map_err(failure)?;
         conn.execute_batch(
             "PRAGMA synchronous = FULL;
+             PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS runs (
                  workspace TEXT NOT NULL,
                  run_id TEXT NOT NULL,
@@ -47,6 +50,13 @@ impl Journal {
                  ended_at INTEGER,
                  PRIMARY KEY (workspace, run_id),
                  UNIQUE (workspace, request_key)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS run_recipes (
+                 workspace TEXT NOT NULL,
+                 run_id TEXT NOT NULL,
+                 recipe BLOB NOT NULL CHECK (length(recipe) <= 2048),
+                 PRIMARY KEY (workspace, run_id),
+                 FOREIGN KEY (workspace, run_id) REFERENCES runs (workspace, run_id)
              ) STRICT;",
         ).map_err(failure)?;
         Ok(Self { conn })
@@ -57,7 +67,7 @@ impl Journal {
         workspace: &str,
         key: &str,
         digest: &[u8; 32],
-        available: bool,
+        recipe: Option<&Recipe>,
         now: i64,
     ) -> Result<Admission, FailureCode> {
         let tx = self
@@ -87,9 +97,7 @@ impl Journal {
             }
             return Ok(Admission::Replay(record));
         }
-        if !available {
-            return Err(FailureCode::UnavailableReference);
-        }
+        let recipe = recipe.ok_or(FailureCode::UnavailableReference)?;
         let (count, occupied): (u32, bool) = tx
             .query_row(
                 "SELECT COUNT(*), EXISTS(SELECT 1 FROM runs WHERE ended_at IS NULL) FROM runs",
@@ -107,8 +115,40 @@ impl Journal {
             params![workspace, id, key, digest.as_slice()],
         )
         .map_err(failure)?;
+        let encoded = serde_json::to_vec(recipe).map_err(|_| FailureCode::Internal)?;
+        tx.execute(
+            "INSERT INTO run_recipes (workspace, run_id, recipe) VALUES (?1, ?2, ?3)",
+            params![workspace, id, encoded],
+        )
+        .map_err(failure)?;
         tx.commit().map_err(failure)?;
         Ok(Admission::Start(id))
+    }
+
+    pub fn recipe(&self, workspace: &str, id: &str) -> Result<Recipe, FailureCode> {
+        let (bytes, fingerprint) = self
+            .conn
+            .query_row(
+                "SELECT p.recipe, r.fingerprint FROM runs r LEFT JOIN run_recipes p USING (workspace, run_id)
+                 WHERE r.workspace = ?1 AND r.run_id = ?2",
+                params![workspace, id],
+                |row| Ok((row.get::<_, Option<Vec<u8>>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()
+            .map_err(failure)?
+            .ok_or(FailureCode::UnavailableReference)?;
+        let bytes = bytes.ok_or(FailureCode::UnsupportedSchema)?;
+        let recipe: Recipe =
+            serde_json::from_slice(&bytes).map_err(|_| FailureCode::UnsupportedSchema)?;
+        if recipe
+            .schedule
+            .fingerprint(recipe.replay_of.as_deref())?
+            .as_slice()
+            != fingerprint
+        {
+            return Err(FailureCode::UnsupportedSchema);
+        }
+        Ok(recipe)
     }
 
     pub fn status(&self, workspace: &str, id: &str) -> Result<Run, FailureCode> {

@@ -21,7 +21,7 @@ from jsonschema import Draft202012Validator
 
 
 PRODUCTS = {
-    "ackcident": ("ackcident_list_scenarios", "ackcident_run", "ackcident_status"),
+    "ackcident": ("ackcident_list_scenarios", "ackcident_replay", "ackcident_run", "ackcident_status"),
     "paradox": ("paradox_check", "paradox_explain"),
     "blackbox": ("blackbox_evidence", "blackbox_investigate", "blackbox_timeline"),
     "entropy": ("entropy_explain", "entropy_impact", "entropy_index"),

@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::Read,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{ExitStatus, Stdio},
@@ -11,10 +12,27 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-pub const REVISION: &str = "otp_reservations_v1";
 pub const DEADLINE_MS: u64 = 30_000;
 const JOURNAL_CAP: usize = 8192;
+const WORKER_CAP: u64 = 32 * 1024 * 1024;
 const ORDER_ID: &str = "order_1";
+
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    Otp,
+    Rabbitmq,
+}
+
+impl Backend {
+    pub fn parse(name: &str) -> Result<Self, FailureCode> {
+        match name {
+            "otp" => Ok(Self::Otp),
+            "rabbitmq" => Ok(Self::Rabbitmq),
+            _ => Err(FailureCode::UnavailableReference),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -62,10 +80,15 @@ impl Scenario {
 pub struct Lab {
     worker: PathBuf,
     socket: PathBuf,
+    rabbit_port: Option<u16>,
 }
 
 impl Lab {
-    pub fn configured(worker: PathBuf, socket: PathBuf) -> Result<Self, FailureCode> {
+    pub fn configured(
+        worker: PathBuf,
+        socket: PathBuf,
+        rabbit_port: Option<u16>,
+    ) -> Result<Self, FailureCode> {
         let worker = fs::canonicalize(worker).map_err(|_| FailureCode::UnavailableReference)?;
         let socket = fs::canonicalize(socket).map_err(|_| FailureCode::UnavailableReference)?;
         let worker_meta = worker
@@ -81,18 +104,46 @@ impl Lab {
         {
             return Err(FailureCode::UnavailableReference);
         }
-        Ok(Self { worker, socket })
+        Ok(Self {
+            worker,
+            socket,
+            rabbit_port,
+        })
     }
 
-    pub fn available(&self) -> bool {
+    pub fn available(&self, backend: Backend) -> bool {
         use std::os::unix::fs::FileTypeExt;
-        fs::symlink_metadata(self.socket.join(".s.PGSQL.5432"))
-            .is_ok_and(|metadata| metadata.file_type().is_socket())
+        (backend == Backend::Otp || self.rabbit_port.is_some())
+            && fs::symlink_metadata(self.socket.join(".s.PGSQL.5432"))
+                .is_ok_and(|metadata| metadata.file_type().is_socket())
     }
 
-    pub async fn run(&self, id: &str, scenario: Scenario, variant: &str) -> Observation {
+    pub fn worker_hash(&self, backend: Backend) -> Result<String, FailureCode> {
+        if !self.available(backend) {
+            return Err(FailureCode::UnavailableReference);
+        }
+        let file = fs::File::open(&self.worker).map_err(|_| FailureCode::UnavailableReference)?;
+        let mut worker = Vec::new();
+        file.take(WORKER_CAP + 1)
+            .read_to_end(&mut worker)
+            .map_err(|_| FailureCode::UnavailableReference)?;
+        if worker.len() as u64 > WORKER_CAP {
+            return Err(FailureCode::UnavailableReference);
+        }
+        Ok(crate::recipe::digest(&worker))
+    }
+
+    pub async fn run(
+        &self,
+        id: &str,
+        scenario: Scenario,
+        variant: &str,
+        backend: Backend,
+    ) -> Observation {
         let mut journal = Vec::new();
-        let status = self.collect(id, scenario, variant, &mut journal).await;
+        let status = self
+            .collect(id, scenario, variant, backend, &mut journal)
+            .await;
         Observation::decode(
             &journal,
             scenario,
@@ -105,22 +156,27 @@ impl Lab {
         id: &str,
         scenario: Scenario,
         variant: &str,
+        backend: Backend,
         journal: &mut Vec<u8>,
     ) -> Option<ExitStatus> {
-        let mut child = Command::new(&self.worker)
+        let mut command = Command::new(&self.worker);
+        command
             .env_clear()
             .env(
                 "PATH",
                 std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
             )
+            .env("LC_ALL", "C.UTF-8")
             .arg(&self.socket)
             .args([id, scenario.name(), variant])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
+            .kill_on_drop(true);
+        if backend == Backend::Rabbitmq {
+            command.arg("rabbitmq").arg(self.rabbit_port?.to_string());
+        }
+        let mut child = command.spawn().ok()?;
         let mut stdout = child.stdout.take()?.take(JOURNAL_CAP as u64 + 1);
         let result = timeout(Duration::from_millis(DEADLINE_MS), async {
             stdout.read_to_end(journal).await?;

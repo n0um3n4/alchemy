@@ -11,13 +11,14 @@ use alchemy_contracts::tool_failure::FailureCode;
 use alchemy_mcp::{JsonObject, ToolServer, decode_args, serve_stdio, valid_id};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use journal::{Admission, Journal, Run, now};
-use lab::{DEADLINE_MS, Lab, REVISION, Scenario};
+use lab::{Backend, DEADLINE_MS, Lab, Observation, Scenario};
+use recipe::{REVISION, Recipe, Schedule, Variant};
 
 mod journal;
 mod lab;
+mod recipe;
 
 const ARTIFACT_QUOTA: u32 = 16 * 1024 * 1024;
 const TOOLS: &[(&str, &str)] = &[
@@ -28,6 +29,10 @@ const TOOLS: &[(&str, &str)] = &[
     (
         "ackcident_run",
         "Start one synthetic reservation run in the configured local lab.",
+    ),
+    (
+        "ackcident_replay",
+        "Run the saved reservation schedule with the selected worker variant.",
     ),
     (
         "ackcident_status",
@@ -57,20 +62,12 @@ fn default_backend() -> String {
     "otp".into()
 }
 
-#[derive(Clone, Copy, Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Variant {
-    Naive,
-    Idempotent,
-}
-
-impl Variant {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Naive => "naive",
-            Self::Idempotent => "idempotent",
-        }
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayArgs {
+    run_id: String,
+    variant: Variant,
+    request_key: String,
 }
 
 #[derive(Deserialize)]
@@ -123,6 +120,7 @@ impl Coordinator {
                 Ok(json!({"scenarios": scenarios}))
             }
             "ackcident_run" => self.start(decode_args(args)?, cancelled),
+            "ackcident_replay" => self.replay(decode_args(args)?, cancelled),
             "ackcident_status" => {
                 let args: StatusArgs = decode_args(args)?;
                 if !valid_id(&args.run_id) {
@@ -142,39 +140,66 @@ impl Coordinator {
         {
             return Err(FailureCode::InvalidInput);
         }
-        if args.backend != "otp" {
-            return Err(FailureCode::UnavailableReference);
+        let schedule = Schedule {
+            scenario: args.scenario,
+            variant: args.variant,
+            seed: args.seed as u32,
+            backend: Backend::parse(&args.backend)?,
+        };
+        if cancelled() {
+            return Err(FailureCode::Cancelled);
+        }
+        let recipe = self
+            .lab
+            .as_ref()
+            .and_then(|lab| lab.worker_hash(schedule.backend).ok())
+            .map(|worker| Recipe::pin(schedule, worker));
+        self.admit(
+            &args.request_key,
+            schedule.fingerprint(None)?,
+            recipe,
+            cancelled,
+        )
+    }
+
+    fn replay(&self, args: ReplayArgs, cancelled: &dyn Fn() -> bool) -> Result<Value, FailureCode> {
+        if !valid_id(&args.run_id) || !valid_id(&args.request_key) {
+            return Err(FailureCode::InvalidInput);
         }
         if cancelled() {
             return Err(FailureCode::Cancelled);
         }
-        let normalized = serde_json::to_vec(&json!([
-            REVISION,
-            args.scenario,
-            args.variant,
-            args.seed as u32,
-            "otp"
-        ]))
-        .map_err(|_| FailureCode::Internal)?;
-        let digest = Sha256::digest(normalized).into();
-        let available = self.lab.as_ref().is_some_and(Lab::available);
-        match self.journal()?.admit(
-            &self.workspace,
-            &args.request_key,
-            &digest,
-            available,
-            now()?,
-        )? {
+        let mut recipe = self.journal()?.recipe(&self.workspace, &args.run_id)?;
+        let lab = self.lab.as_ref().ok_or(FailureCode::UnavailableReference)?;
+        recipe.verify(&lab.worker_hash(recipe.schedule.backend)?)?;
+        recipe.schedule.variant = args.variant;
+        recipe.replay_of = Some(args.run_id);
+        let digest = recipe.schedule.fingerprint(recipe.replay_of.as_deref())?;
+        self.admit(&args.request_key, digest, Some(recipe), cancelled)
+    }
+
+    fn admit(
+        &self,
+        key: &str,
+        digest: [u8; 32],
+        recipe: Option<Recipe>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, FailureCode> {
+        if cancelled() {
+            return Err(FailureCode::Cancelled);
+        }
+        match self
+            .journal()?
+            .admit(&self.workspace, key, &digest, recipe.as_ref(), now()?)?
+        {
             Admission::Replay(run) => Ok(json!({"run_id": run.run_id, "state": run.state})),
             Admission::Start(id) => {
                 let lab = self.lab.clone().ok_or(FailureCode::UnavailableReference)?;
+                let recipe = recipe.ok_or(FailureCode::Internal)?;
                 let worker = self.clone();
                 let run_id = id.clone();
                 tokio::task::spawn_blocking(move || {
-                    if worker
-                        .execute(&lab, &run_id, args.scenario, args.variant)
-                        .is_err()
-                    {
+                    if worker.execute(&lab, &run_id, &recipe).is_err() {
                         eprintln!("ackcident_run_reconciliation_failed");
                     }
                 });
@@ -183,20 +208,28 @@ impl Coordinator {
         }
     }
 
-    fn execute(
-        &self,
-        lab: &Lab,
-        id: &str,
-        scenario: Scenario,
-        variant: Variant,
-    ) -> Result<(), FailureCode> {
+    fn execute(&self, lab: &Lab, id: &str, recipe: &Recipe) -> Result<(), FailureCode> {
         let journal = self.journal()?;
         journal.transition(&self.workspace, id, "admitted", "running")?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| FailureCode::Internal)?;
-        let observation = runtime.block_on(lab.run(id, scenario, variant.name()));
+        let schedule = recipe.schedule;
+        let observation = if lab
+            .worker_hash(schedule.backend)
+            .and_then(|digest| recipe.verify(&digest))
+            .is_ok()
+        {
+            runtime.block_on(lab.run(
+                id,
+                schedule.scenario,
+                schedule.variant.name(),
+                schedule.backend,
+            ))
+        } else {
+            Observation::decode(&[], schedule.scenario, false)
+        };
         journal.transition(&self.workspace, id, "running", "reconciling")?;
 
         let mut run = Run {
@@ -240,7 +273,21 @@ async fn run() -> Result<ExitCode, FailureCode> {
     let workspace = workspace.to_str().ok_or(FailureCode::InvalidInput)?;
     let (lab, rest) = match rest {
         [flag, worker, socket, tail @ ..] if flag == "--lab" => {
-            (Some(Lab::configured(worker.into(), socket.into())?), tail)
+            let (port, tail) = match tail {
+                [flag, port, remaining @ ..] if flag == "--rabbitmq" => {
+                    let port = port
+                        .to_str()
+                        .and_then(|value| value.parse::<u16>().ok())
+                        .filter(|port| *port >= 1024)
+                        .ok_or(FailureCode::InvalidInput)?;
+                    (Some(port), remaining)
+                }
+                _ => (None, tail),
+            };
+            (
+                Some(Lab::configured(worker.into(), socket.into(), port)?),
+                tail,
+            )
         }
         _ => (None, rest),
     };
@@ -259,6 +306,7 @@ async fn run() -> Result<ExitCode, FailureCode> {
     let (tool, args) = match (mode.to_str(), rest) {
         (Some("list"), []) => ("ackcident_list_scenarios", JsonObject::new()),
         (Some("run"), [args]) => ("ackcident_run", parse_json(args)?),
+        (Some("replay"), [args]) => ("ackcident_replay", parse_json(args)?),
         (Some("status"), [args]) => ("ackcident_status", parse_json(args)?),
         _ => return Err(FailureCode::InvalidInput),
     };

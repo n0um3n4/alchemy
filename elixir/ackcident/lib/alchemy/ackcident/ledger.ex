@@ -98,6 +98,9 @@ defmodule Alchemy.Ackcident.Ledger do
       {:ok, {:ok, %Result{rows: [[nil, 0, false]]}}} when rolled_back? ->
         :aborted
 
+      {:ok, {:ok, %Result{rows: []}}} ->
+        :missing
+
       _ ->
         :unknown
     end
