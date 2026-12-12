@@ -21,7 +21,7 @@ from jsonschema import Draft202012Validator
 
 
 TOOLS = {name: schema for name, schema in PRODUCT_TOOLS.items() if name in (
-    "ackcident_list_scenarios", "ackcident_replay", "ackcident_run", "ackcident_status",
+    "ackcident_cancel", "ackcident_list_scenarios", "ackcident_replay", "ackcident_run", "ackcident_status",
 )}
 REQUEST = {"scenario": "worker_crash_after_commit", "variant": "naive", "seed": 7, "request_key": "run_1"}
 
@@ -69,7 +69,7 @@ async def finished(wire, meta, last_request, run_id):
     request_id = last_request + 1
     while True:
         status = await success(wire, meta, request_id, "ackcident_status", {"run_id": run_id})
-        if status["state"] in ("completed", "failed"):
+        if status["state"] in ("completed", "failed", "cancelled"):
             return request_id, status
         request_id += 1
         await asyncio.sleep(0.05)
@@ -110,6 +110,9 @@ async def check_version(executable, version, examine=None):
             await denied(wire, meta, 9, {**REQUEST, "seed": 8}, "conflict", "reconcile")
             request_id, status = await asyncio.wait_for(finished(wire, meta, 9, run_id), 35)
             assert status["state"] == "completed" and status["attempt_count"] == 2, status
+            late_cancel = await success(wire, meta, request_id + 1, "ackcident_cancel", {"run_id": run_id})
+            assert late_cancel == {"run_id": run_id, "state": "completed"}
+            request_id += 1
             assert records(state / "runs.sqlite", "runs") == 1
             rows = counts(cluster, run_id)
             assert rows == {"deliveries": 1, "attempts": 2, "effects": 2, "acknowledgements": 1}

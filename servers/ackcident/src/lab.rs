@@ -10,7 +10,11 @@ use std::{
 use alchemy_contracts::tool_failure::FailureCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    time::{interval, timeout},
+};
 
 pub const DEADLINE_MS: u64 = 30_000;
 const JOURNAL_CAP: usize = 8192;
@@ -139,11 +143,15 @@ impl Lab {
         scenario: Scenario,
         variant: &str,
         backend: Backend,
+        cancelled: &dyn Fn() -> bool,
     ) -> Observation {
         let mut journal = Vec::new();
-        let status = self
-            .collect(id, scenario, variant, backend, &mut journal)
-            .await;
+        let status = if cancelled() {
+            None
+        } else {
+            self.collect(id, scenario, variant, backend, &mut journal, cancelled)
+                .await
+        };
         Observation::decode(
             &journal,
             scenario,
@@ -158,6 +166,7 @@ impl Lab {
         variant: &str,
         backend: Backend,
         journal: &mut Vec<u8>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Option<ExitStatus> {
         let mut command = Command::new(&self.worker);
         command
@@ -167,9 +176,10 @@ impl Lab {
                 std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
             )
             .env("LC_ALL", "C.UTF-8")
+            .arg("--lease-stdin")
             .arg(&self.socket)
             .args([id, scenario.name(), variant])
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
@@ -177,19 +187,32 @@ impl Lab {
             command.arg("rabbitmq").arg(self.rabbit_port?.to_string());
         }
         let mut child = command.spawn().ok()?;
+        let mut lease = child.stdin.take()?;
         let mut stdout = child.stdout.take()?.take(JOURNAL_CAP as u64 + 1);
-        let result = timeout(Duration::from_millis(DEADLINE_MS), async {
+        let work = timeout(Duration::from_millis(DEADLINE_MS), async {
+            lease.write_all(&[1]).await?;
             stdout.read_to_end(journal).await?;
             child.wait().await
-        })
-        .await;
-        match result {
-            Ok(Ok(status)) => Some(status),
-            _ => {
-                let _ = child.kill().await;
-                None
+        });
+        let stop = async {
+            let mut check = interval(Duration::from_millis(25));
+            loop {
+                check.tick().await;
+                if cancelled() {
+                    break;
+                }
             }
+        };
+        let status = tokio::select! {
+            biased;
+            _ = stop => None,
+            result = work => result.ok().and_then(Result::ok),
+        };
+        if status.is_none() {
+            drop(lease);
+            let _ = child.kill().await;
         }
+        status
     }
 }
 

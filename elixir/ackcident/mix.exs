@@ -7,7 +7,7 @@ defmodule Alchemy.Ackcident.MixProject do
       version: "0.0.1",
       elixir: "~> 1.18",
       package: [licenses: ["Unlicense"]],
-      escript: [main_module: Alchemy.Ackcident.Cli, name: "ackcident_lab"],
+      escript: [main_module: Alchemy.Ackcident.Cli, name: "ackcident_lab", emu_args: "-noinput"],
       deps: [{:amqp, "== 4.3.0"}, {:postgrex, "== 0.22.4"}]
     ]
   end

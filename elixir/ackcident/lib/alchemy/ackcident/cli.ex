@@ -5,6 +5,17 @@ defmodule Alchemy.Ackcident.Cli do
   require Logger
   alias Alchemy.Ackcident.{Lab, Ledger}
 
+  def main(["--lease-stdin" | args]) do
+    controller = self()
+    watchdog = spawn_link(fn -> watch_controller(controller) end)
+
+    receive do
+      {:lease_started, ^watchdog} -> main(args)
+    after
+      5_000 -> System.halt(1)
+    end
+  end
+
   def main(args) do
     Logger.configure(level: :none)
 
@@ -56,4 +67,17 @@ defmodule Alchemy.Ackcident.Cli do
   end
 
   defp emit(record), do: IO.puts(JSON.encode!(record))
+
+  defp watch_controller(worker) do
+    port = Port.open({:fd, 0, 1}, [:binary, :eof])
+
+    receive do
+      {^port, {:data, <<1>>}} -> send(worker, {:lease_started, self()})
+      {^port, _} -> System.halt(1)
+    end
+
+    receive do
+      {^port, _} -> System.halt(1)
+    end
+  end
 end

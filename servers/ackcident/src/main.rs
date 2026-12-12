@@ -1,9 +1,10 @@
 use std::{
     ffi::OsStr,
     fs, io,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{Arc, Mutex},
 };
 
 use alchemy_artifact_store_probe::{Scope, Store};
@@ -22,6 +23,10 @@ mod recipe;
 
 const ARTIFACT_QUOTA: u32 = 16 * 1024 * 1024;
 const TOOLS: &[(&str, &str)] = &[
+    (
+        "ackcident_cancel",
+        "Request cancellation of an owned reservation run.",
+    ),
     (
         "ackcident_list_scenarios",
         "List the registered reservation schedules.",
@@ -45,6 +50,12 @@ struct Coordinator {
     state: PathBuf,
     workspace: String,
     lab: Option<Lab>,
+    ownership: Option<Arc<Ownership>>,
+}
+
+struct Ownership {
+    _lock: fs::File,
+    accepting: Mutex<bool>,
 }
 
 #[derive(Deserialize)]
@@ -77,7 +88,12 @@ struct StatusArgs {
 }
 
 impl Coordinator {
-    fn open(path: &Path, workspace: &str, lab: Option<Lab>) -> Result<Self, FailureCode> {
+    fn open(
+        path: &Path,
+        workspace: &str,
+        lab: Option<Lab>,
+        launches: bool,
+    ) -> Result<Self, FailureCode> {
         if !valid_id(workspace) {
             return Err(FailureCode::InvalidInput);
         }
@@ -92,13 +108,25 @@ impl Coordinator {
             return Err(FailureCode::InvalidInput);
         }
         let state = fs::canonicalize(path).map_err(|_| FailureCode::Internal)?;
-        Journal::open(&state.join("runs.sqlite"))?;
+        let ownership = if launches {
+            Some(Arc::new(Ownership {
+                _lock: claim_state(&state)?,
+                accepting: Mutex::new(true),
+            }))
+        } else {
+            None
+        };
+        let journal = Journal::open(&state.join("runs.sqlite"))?;
+        if ownership.is_some() {
+            journal.recover(now()?)?;
+        }
         Store::open(&state.join("artifacts.sqlite"), ARTIFACT_QUOTA)
             .map_err(|_| FailureCode::Internal)?;
         Ok(Self {
             state,
             workspace: workspace.into(),
             lab,
+            ownership,
         })
     }
 
@@ -121,6 +149,16 @@ impl Coordinator {
             }
             "ackcident_run" => self.start(decode_args(args)?, cancelled),
             "ackcident_replay" => self.replay(decode_args(args)?, cancelled),
+            "ackcident_cancel" => {
+                let args: StatusArgs = decode_args(args)?;
+                if !valid_id(&args.run_id) {
+                    return Err(FailureCode::InvalidInput);
+                }
+                let run = self
+                    .journal()?
+                    .request_cancel(&self.workspace, &args.run_id)?;
+                Ok(json!({"run_id": run.run_id, "state": run.state}))
+            }
             "ackcident_status" => {
                 let args: StatusArgs = decode_args(args)?;
                 if !valid_id(&args.run_id) {
@@ -185,7 +223,12 @@ impl Coordinator {
         recipe: Option<Recipe>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value, FailureCode> {
-        if cancelled() {
+        let owner = self
+            .ownership
+            .as_ref()
+            .ok_or(FailureCode::UnavailableReference)?;
+        let accepting = owner.accepting.lock().map_err(|_| FailureCode::Internal)?;
+        if !*accepting || cancelled() {
             return Err(FailureCode::Cancelled);
         }
         match self
@@ -221,11 +264,17 @@ impl Coordinator {
             .and_then(|digest| recipe.verify(&digest))
             .is_ok()
         {
+            let cancelled = || {
+                journal
+                    .cancel_requested(&self.workspace, id)
+                    .unwrap_or(true)
+            };
             runtime.block_on(lab.run(
                 id,
                 schedule.scenario,
                 schedule.variant.name(),
                 schedule.backend,
+                &cancelled,
             ))
         } else {
             Observation::decode(&[], schedule.scenario, false)
@@ -263,6 +312,29 @@ impl Coordinator {
     fn journal(&self) -> Result<Journal, FailureCode> {
         Journal::open(&self.state.join("runs.sqlite"))
     }
+
+    fn shutdown(&self) -> Result<(), FailureCode> {
+        let owner = self.ownership.as_ref().ok_or(FailureCode::Internal)?;
+        let mut accepting = owner.accepting.lock().map_err(|_| FailureCode::Internal)?;
+        *accepting = false;
+        self.journal()?.request_shutdown()
+    }
+}
+
+fn claim_state(state: &Path) -> Result<fs::File, FailureCode> {
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(state.join("controller.lock"))
+        .map_err(|_| FailureCode::Internal)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => Err(FailureCode::Busy),
+        Err(_) => Err(FailureCode::Internal),
+    }
 }
 
 async fn run() -> Result<ExitCode, FailureCode> {
@@ -291,22 +363,27 @@ async fn run() -> Result<ExitCode, FailureCode> {
         }
         _ => (None, rest),
     };
-    let coordinator = Coordinator::open(Path::new(state), workspace, lab)?;
+    let launches = matches!(mode.to_str(), Some("stdio" | "run" | "replay"));
+    let coordinator = Coordinator::open(Path::new(state), workspace, lab, launches)?;
     if mode == "stdio" && rest.is_empty() {
+        let service = coordinator.clone();
         let handler = ToolServer::new(
             "ackcident",
             TOOLS,
             move |name: &str, args: JsonObject, cancelled: &dyn Fn() -> bool| {
-                coordinator.dispatch(name, args, cancelled)
+                service.dispatch(name, args, cancelled)
             },
         )?;
-        return Ok(serve_stdio(handler, "ackcident").await);
+        let exit = serve_stdio(handler, "ackcident").await;
+        coordinator.shutdown()?;
+        return Ok(exit);
     }
 
     let (tool, args) = match (mode.to_str(), rest) {
         (Some("list"), []) => ("ackcident_list_scenarios", JsonObject::new()),
         (Some("run"), [args]) => ("ackcident_run", parse_json(args)?),
         (Some("replay"), [args]) => ("ackcident_replay", parse_json(args)?),
+        (Some("cancel"), [args]) => ("ackcident_cancel", parse_json(args)?),
         (Some("status"), [args]) => ("ackcident_status", parse_json(args)?),
         _ => return Err(FailureCode::InvalidInput),
     };

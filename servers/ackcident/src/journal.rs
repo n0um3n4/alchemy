@@ -9,6 +9,24 @@ use crate::recipe::Recipe;
 
 const CAPACITY: u32 = 1024;
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
+const SCHEMA: u32 = 1;
+
+const RUNS: &str =
+    "CREATE TABLE runs_next (
+        workspace TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        fingerprint BLOB NOT NULL CHECK (length(fingerprint) = 32),
+        state TEXT NOT NULL CHECK (state IN ('admitted','running','reconciling','completed','failed','cancelled')),
+        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 2),
+        history_id TEXT,
+        trace_id TEXT,
+        ended_at INTEGER,
+        cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
+        failure_code TEXT,
+        PRIMARY KEY (workspace, run_id),
+        UNIQUE (workspace, request_key)
+    ) STRICT;";
 
 #[derive(Serialize)]
 pub struct Run {
@@ -32,33 +50,18 @@ pub enum Admission {
 
 impl Journal {
     pub fn open(path: &Path) -> Result<Self, FailureCode> {
-        let conn = Connection::open(path).map_err(failure)?;
+        let mut conn = Connection::open(path).map_err(failure)?;
         conn.busy_timeout(Duration::from_millis(250))
             .map_err(failure)?;
-        conn.execute_batch(
-            "PRAGMA synchronous = FULL;
-             PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS runs (
-                 workspace TEXT NOT NULL,
-                 run_id TEXT NOT NULL,
-                 request_key TEXT NOT NULL,
-                 fingerprint BLOB NOT NULL CHECK (length(fingerprint) = 32),
-                 state TEXT NOT NULL CHECK (state IN ('admitted','running','reconciling','completed','failed')),
-                 attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 2),
-                 history_id TEXT,
-                 trace_id TEXT,
-                 ended_at INTEGER,
-                 PRIMARY KEY (workspace, run_id),
-                 UNIQUE (workspace, request_key)
-             ) STRICT;
-             CREATE TABLE IF NOT EXISTS run_recipes (
-                 workspace TEXT NOT NULL,
-                 run_id TEXT NOT NULL,
-                 recipe BLOB NOT NULL CHECK (length(recipe) <= 2048),
-                 PRIMARY KEY (workspace, run_id),
-                 FOREIGN KEY (workspace, run_id) REFERENCES runs (workspace, run_id)
-             ) STRICT;",
-        ).map_err(failure)?;
+        conn.execute_batch("PRAGMA synchronous = FULL;")
+            .map_err(failure)?;
+        match schema(&conn)? {
+            SCHEMA => (),
+            0 => migrate(&mut conn)?,
+            _ => return Err(FailureCode::UnsupportedSchema),
+        }
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(failure)?;
         Ok(Self { conn })
     }
 
@@ -184,9 +187,55 @@ impl Journal {
         Ok(())
     }
 
+    pub fn request_cancel(&self, workspace: &str, id: &str) -> Result<Run, FailureCode> {
+        self.conn
+            .execute(
+                "UPDATE runs SET cancel_requested = 1 WHERE workspace = ?1 AND run_id = ?2 AND ended_at IS NULL",
+                params![workspace, id],
+            )
+            .map_err(failure)?;
+        self.status(workspace, id)
+    }
+
+    pub fn cancel_requested(&self, workspace: &str, id: &str) -> Result<bool, FailureCode> {
+        self.conn
+            .query_row(
+                "SELECT cancel_requested FROM runs WHERE workspace = ?1 AND run_id = ?2 AND ended_at IS NULL",
+                params![workspace, id],
+                |row| row.get(0),
+            )
+            .map_err(failure)
+    }
+
+    pub fn request_shutdown(&self) -> Result<(), FailureCode> {
+        self.conn
+            .execute(
+                "UPDATE runs SET cancel_requested = 1 WHERE ended_at IS NULL",
+                [],
+            )
+            .map_err(failure)?;
+        Ok(())
+    }
+
+    pub fn recover(&self, now: i64) -> Result<(), FailureCode> {
+        self.conn
+            .execute(
+                "UPDATE runs SET ended_at = ?1,
+                    state = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'failed' END,
+                    failure_code = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE 'needs_review' END
+                 WHERE ended_at IS NULL",
+                [now],
+            )
+            .map_err(failure)?;
+        Ok(())
+    }
+
     pub fn finish(&self, workspace: &str, run: &Run, now: i64) -> Result<(), FailureCode> {
         let changed = self.conn.execute(
-            "UPDATE runs SET state = ?1, attempt_count = ?2, history_id = ?3, trace_id = ?4, ended_at = ?5
+            "UPDATE runs SET state = CASE WHEN cancel_requested = 1 THEN 'cancelled' ELSE ?1 END,
+                attempt_count = ?2, history_id = ?3, trace_id = ?4, ended_at = ?5,
+                failure_code = CASE WHEN cancel_requested = 1 THEN 'cancelled'
+                                    WHEN ?1 = 'failed' THEN 'needs_review' END
              WHERE workspace = ?6 AND run_id = ?7 AND state = 'reconciling'",
             params![run.state, run.attempt_count, run.history_id, run.trace_id, now, workspace, run.run_id],
         ).map_err(failure)?;
@@ -195,6 +244,66 @@ impl Journal {
         }
         Ok(())
     }
+}
+
+fn schema(conn: &Connection) -> Result<u32, FailureCode> {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(failure)
+}
+
+fn migrate(conn: &mut Connection) -> Result<(), FailureCode> {
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(failure)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(failure)?;
+    match schema(&tx)? {
+        SCHEMA => return tx.commit().map_err(failure),
+        0 => (),
+        _ => return Err(FailureCode::UnsupportedSchema),
+    }
+    tx.execute_batch(RUNS).map_err(failure)?;
+    let legacy: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'runs')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(failure)?;
+    if legacy {
+        tx.execute_batch(
+            "INSERT INTO runs_next (workspace, run_id, request_key, fingerprint, state, attempt_count,
+                                   history_id, trace_id, ended_at)
+             SELECT workspace, run_id, request_key, fingerprint, state, attempt_count,
+                    history_id, trace_id, ended_at FROM runs;
+             DROP TABLE runs;",
+        )
+        .map_err(failure)?;
+    }
+    tx.execute_batch(
+        "ALTER TABLE runs_next RENAME TO runs;
+         CREATE TABLE IF NOT EXISTS run_recipes (
+             workspace TEXT NOT NULL,
+             run_id TEXT NOT NULL,
+             recipe BLOB NOT NULL CHECK (length(recipe) <= 2048),
+             PRIMARY KEY (workspace, run_id),
+             FOREIGN KEY (workspace, run_id) REFERENCES runs (workspace, run_id)
+         ) STRICT;",
+    )
+    .map_err(failure)?;
+    let violated: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(failure)?;
+    if violated {
+        return Err(FailureCode::UnsupportedSchema);
+    }
+    tx.pragma_update(None, "user_version", SCHEMA)
+        .map_err(failure)?;
+    tx.commit().map_err(failure)
 }
 
 fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
