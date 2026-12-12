@@ -86,6 +86,18 @@ impl Scenario {
         }
     }
 
+    pub fn simplifications(self) -> &'static [Self] {
+        match self {
+            Self::NoFault => &[],
+            Self::WorkerCrashBeforeAndAfterCommit => {
+                &[Self::WorkerCrashAfterCommit, Self::WorkerCrashBeforeCommit]
+            }
+            Self::WorkerCrashBeforeCommit
+            | Self::WorkerCrashAfterCommit
+            | Self::WorkerCrashAfterAck => &[Self::NoFault],
+        }
+    }
+
     fn expects_crash(self, attempt: usize) -> bool {
         (1..=self.checkpoints().len()).contains(&attempt)
     }

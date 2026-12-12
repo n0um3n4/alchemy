@@ -7,7 +7,7 @@ use crate::lab::{Backend, Scenario};
 pub const REVISION: &str = "reservation_boundaries_v2";
 const RECIPE_SCHEMA: u8 = 1;
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Variant {
     Naive,
@@ -56,6 +56,12 @@ impl Schedule {
         );
         digest(&description.into_bytes())
     }
+
+    pub fn reduction_fingerprint(source: &str) -> Result<[u8; 32], FailureCode> {
+        let bytes = serde_json::to_vec(&("reduce_reservation_v1", source))
+            .map_err(|_| FailureCode::Internal)?;
+        Ok(Sha256::digest(bytes).into())
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -90,6 +96,59 @@ impl Recipe {
             return Err(FailureCode::UnsupportedSchema);
         }
         Ok(())
+    }
+
+    pub fn regression(&self) -> Result<Regression, FailureCode> {
+        self.verify(&self.worker_sha256)?;
+        let schedule = self.schedule;
+        Ok(Regression {
+            scenario: schedule.scenario,
+            scenario_revision: self.revision.clone(),
+            backend: schedule.backend,
+            seed: schedule.seed,
+            fixture_sha256: self.fixture_sha256.clone(),
+            retained_steps: schedule
+                .scenario
+                .checkpoints()
+                .iter()
+                .map(|step| (*step).to_owned())
+                .collect(),
+            variant: Variant::Idempotent,
+            expected_effects: 1,
+        })
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Regression {
+    scenario: Scenario,
+    scenario_revision: String,
+    backend: Backend,
+    seed: u32,
+    fixture_sha256: String,
+    retained_steps: Vec<String>,
+    variant: Variant,
+    expected_effects: u32,
+}
+
+impl Regression {
+    pub fn schedule(&self) -> Result<Schedule, FailureCode> {
+        let schedule = Schedule {
+            scenario: self.scenario,
+            variant: self.variant,
+            seed: self.seed,
+            backend: self.backend,
+        };
+        if self.scenario_revision != REVISION
+            || self.fixture_sha256 != schedule.fixture()
+            || self.retained_steps != self.scenario.checkpoints()
+            || self.variant != Variant::Idempotent
+            || self.expected_effects != 1
+        {
+            return Err(FailureCode::UnsupportedSchema);
+        }
+        Ok(schedule)
     }
 }
 

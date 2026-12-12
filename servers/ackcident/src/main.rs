@@ -1,10 +1,12 @@
 use std::{
     ffi::OsStr,
-    fs, io,
+    fs,
+    io::{self, Read},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use alchemy_artifact_store_probe::{Scope, Store};
@@ -13,9 +15,9 @@ use alchemy_mcp::{JsonObject, ToolServer, decode_args, serve_stdio, valid_id};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use journal::{Admission, Journal, Run, now};
-use lab::{Backend, DEADLINE_MS, Lab, Observation, Scenario};
-use recipe::{REVISION, Recipe, Schedule, Variant};
+use journal::{Admission, Journal, Run, RunKind, now};
+use lab::{Backend, DEADLINE_MS, Diagnostics, Lab, Observation, Scenario};
+use recipe::{REVISION, Recipe, Regression, Schedule, Variant};
 
 mod journal;
 mod lab;
@@ -42,6 +44,14 @@ const TOOLS: &[(&str, &str)] = &[
     (
         "ackcident_status",
         "Read the state and evidence handles of an owned reservation run.",
+    ),
+    (
+        "ackcident_minimize",
+        "Test simpler registered schedules for a complete duplicate reservation.",
+    ),
+    (
+        "ackcident_export_regression",
+        "Export a pinned one-effect regression for a complete duplicate reservation.",
     ),
 ];
 
@@ -85,6 +95,13 @@ struct ReplayArgs {
 #[serde(deny_unknown_fields)]
 struct StatusArgs {
     run_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReduceArgs {
+    run_id: String,
+    request_key: String,
 }
 
 impl Coordinator {
@@ -149,6 +166,11 @@ impl Coordinator {
             }
             "ackcident_run" => self.start(decode_args(args)?, cancelled),
             "ackcident_replay" => self.replay(decode_args(args)?, cancelled),
+            "ackcident_minimize" => self.minimize(decode_args(args)?, cancelled),
+            "ackcident_export_regression" => {
+                let args: StatusArgs = decode_args(args)?;
+                self.export(&args.run_id)
+            }
             "ackcident_cancel" => {
                 let args: StatusArgs = decode_args(args)?;
                 if !valid_id(&args.run_id) {
@@ -164,7 +186,13 @@ impl Coordinator {
                 if !valid_id(&args.run_id) {
                     return Err(FailureCode::InvalidInput);
                 }
-                let run = self.journal()?.status(&self.workspace, &args.run_id)?;
+                let journal = self.journal()?;
+                let run = journal.status(&self.workspace, &args.run_id)?;
+                if let Some(reduction) = journal.reduction(&self.workspace, &args.run_id)? {
+                    return Ok(
+                        json!({"run_id": run.run_id, "state": run.state, "reduction": reduction}),
+                    );
+                }
                 serde_json::to_value(run).map_err(|_| FailureCode::Internal)
             }
             _ => Err(FailureCode::InvalidInput),
@@ -197,6 +225,7 @@ impl Coordinator {
             schedule.fingerprint(None)?,
             recipe,
             cancelled,
+            RunKind::Experiment,
         )
     }
 
@@ -213,7 +242,89 @@ impl Coordinator {
         recipe.schedule.variant = args.variant;
         recipe.replay_of = Some(args.run_id);
         let digest = recipe.schedule.fingerprint(recipe.replay_of.as_deref())?;
-        self.admit(&args.request_key, digest, Some(recipe), cancelled)
+        self.admit(
+            &args.request_key,
+            digest,
+            Some(recipe),
+            cancelled,
+            RunKind::Experiment,
+        )
+    }
+
+    fn minimize(
+        &self,
+        args: ReduceArgs,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value, FailureCode> {
+        if !valid_id(&args.run_id) || !valid_id(&args.request_key) {
+            return Err(FailureCode::InvalidInput);
+        }
+        let (recipe, effects) = self.confirmed_run(&args.run_id)?;
+        if effects < 2 {
+            return Err(FailureCode::NeedsReview);
+        }
+        let lab = self.lab.as_ref().ok_or(FailureCode::UnavailableReference)?;
+        recipe.verify(&lab.worker_hash(recipe.schedule.backend)?)?;
+        self.admit(
+            &args.request_key,
+            Schedule::reduction_fingerprint(&args.run_id)?,
+            Some(recipe),
+            cancelled,
+            RunKind::Reduction(&args.run_id),
+        )
+    }
+
+    fn confirmed_run(&self, id: &str) -> Result<(Recipe, u32), FailureCode> {
+        let journal = self.journal()?;
+        let run = journal.status(&self.workspace, id)?;
+        if run.state != "completed" {
+            return Err(FailureCode::NeedsReview);
+        }
+        let history = run.history_id.ok_or(FailureCode::NeedsReview)?;
+        let scope = Scope::new(&self.workspace, "ackcident").map_err(|_| FailureCode::Internal)?;
+        let store = Store::open(&self.state.join("artifacts.sqlite"), ARTIFACT_QUOTA)
+            .map_err(|_| FailureCode::Internal)?;
+        let published = store
+            .read_history(&scope, &history, now()?)
+            .map_err(|_| FailureCode::UnavailableReference)?;
+        alchemy_contracts::check_history_envelope(&published)
+            .map_err(|_| FailureCode::NeedsReview)?;
+        let evidence: Value =
+            serde_json::from_slice(&published).map_err(|_| FailureCode::NeedsReview)?;
+        let operations = evidence["payload"]["operations"]
+            .as_array()
+            .ok_or(FailureCode::NeedsReview)?;
+        if evidence["run_id"] != id || evidence["payload"]["complete"] != true {
+            return Err(FailureCode::NeedsReview);
+        }
+        let effects = operations.iter().try_fold(0_u32, |sum, operation| {
+            let delta = operation["result"]
+                .as_u64()
+                .ok_or(FailureCode::NeedsReview)?;
+            Ok::<u32, FailureCode>(
+                sum + u32::try_from(delta).map_err(|_| FailureCode::NeedsReview)?,
+            )
+        })?;
+        Ok((journal.recipe(&self.workspace, id)?, effects))
+    }
+
+    fn export(&self, id: &str) -> Result<Value, FailureCode> {
+        if !valid_id(id) {
+            return Err(FailureCode::InvalidInput);
+        }
+        let journal = self.journal()?;
+        let reduction = journal.reduction(&self.workspace, id)?;
+        if reduction.is_some() && journal.status(&self.workspace, id)?.state != "completed" {
+            return Err(FailureCode::NeedsReview);
+        }
+        let target = reduction
+            .as_ref()
+            .map_or(id, |entry| entry.best_run_id.as_str());
+        let (recipe, effects) = self.confirmed_run(target)?;
+        if effects < 2 {
+            return Err(FailureCode::NeedsReview);
+        }
+        serde_json::to_value(recipe.regression()?).map_err(|_| FailureCode::Internal)
     }
 
     fn admit(
@@ -222,6 +333,7 @@ impl Coordinator {
         digest: [u8; 32],
         recipe: Option<Recipe>,
         cancelled: &dyn Fn() -> bool,
+        kind: RunKind<'_>,
     ) -> Result<Value, FailureCode> {
         let owner = self
             .ownership
@@ -231,9 +343,13 @@ impl Coordinator {
         if !*accepting || cancelled() {
             return Err(FailureCode::Cancelled);
         }
+        let reduction_source = match kind {
+            RunKind::Reduction(source) => Some(source.to_owned()),
+            _ => None,
+        };
         match self
             .journal()?
-            .admit(&self.workspace, key, &digest, recipe.as_ref(), now()?)?
+            .admit(&self.workspace, key, &digest, recipe.as_ref(), now()?, kind)?
         {
             Admission::Replay(run) => Ok(json!({"run_id": run.run_id, "state": run.state})),
             Admission::Start(id) => {
@@ -242,7 +358,11 @@ impl Coordinator {
                 let worker = self.clone();
                 let run_id = id.clone();
                 tokio::task::spawn_blocking(move || {
-                    if worker.execute(&lab, &run_id, &recipe).is_err() {
+                    let outcome = match reduction_source {
+                        Some(source) => worker.reduce(&lab, &run_id, &recipe, source),
+                        None => worker.execute(&lab, &run_id, &recipe),
+                    };
+                    if outcome.is_err() {
                         eprintln!("ackcident_run_reconciliation_failed");
                     }
                 });
@@ -319,6 +439,139 @@ impl Coordinator {
         Journal::open(&self.state.join("runs.sqlite"))
     }
 
+    fn reduce(
+        &self,
+        lab: &Lab,
+        id: &str,
+        recipe: &Recipe,
+        mut best: String,
+    ) -> Result<(), FailureCode> {
+        let journal = self.journal()?;
+        journal.transition(&self.workspace, id, "admitted", "running")?;
+        let started = Instant::now();
+        let mut scenario = recipe.schedule.scenario;
+        let mut trials = 0;
+        let mut exhausted = false;
+        let mut reconciled = true;
+        'search: loop {
+            for candidate in scenario.simplifications() {
+                if journal.cancel_requested(&self.workspace, id)? {
+                    break 'search;
+                }
+                if trials == 8 || started.elapsed() >= Duration::from_secs(210) {
+                    exhausted = true;
+                    break 'search;
+                }
+                let schedule = Schedule {
+                    scenario: *candidate,
+                    ..recipe.schedule
+                };
+                let poll = self.trial(lab, id, Recipe::pin(schedule, recipe.worker_sha256.clone()));
+                let child = match poll {
+                    Ok(child) => child,
+                    Err(FailureCode::Busy) => {
+                        exhausted = true;
+                        break 'search;
+                    }
+                    Err(FailureCode::Cancelled) => break 'search,
+                    Err(error) => return Err(error),
+                };
+                trials += 1;
+                let effects = match self.confirmed_run(&child) {
+                    Ok((_, effects)) => effects,
+                    Err(_) => {
+                        reconciled = false;
+                        break 'search;
+                    }
+                };
+                if effects >= 2 {
+                    best = child;
+                    scenario = *candidate;
+                    journal.update_reduction(&self.workspace, id, &best, trials, false)?;
+                    continue 'search;
+                }
+                journal.update_reduction(&self.workspace, id, &best, trials, false)?;
+            }
+            break;
+        }
+        journal.update_reduction(&self.workspace, id, &best, trials, exhausted)?;
+        journal.transition(&self.workspace, id, "running", "reconciling")?;
+        journal.finish(
+            &self.workspace,
+            &Run {
+                run_id: id.into(),
+                state: if reconciled { "completed" } else { "failed" }.into(),
+                attempt_count: 0,
+                history_id: None,
+                trace_id: None,
+            },
+            now()?,
+            false,
+            &Diagnostics::default(),
+        )
+    }
+
+    fn trial(&self, lab: &Lab, parent: &str, recipe: Recipe) -> Result<String, FailureCode> {
+        let key = alchemy_mcp::opaque_id()?;
+        let digest = recipe.schedule.fingerprint(None)?;
+        let admitted = self.journal()?.admit(
+            &self.workspace,
+            &key,
+            &digest,
+            Some(&recipe),
+            now()?,
+            RunKind::Trial(parent),
+        )?;
+        let Admission::Start(id) = admitted else {
+            return Err(FailureCode::Conflict);
+        };
+        self.execute(lab, &id, &recipe)?;
+        Ok(id)
+    }
+
+    async fn verify_regression(&self, file: &Path) -> Result<Value, FailureCode> {
+        let mut bytes = Vec::new();
+        fs::File::open(file)
+            .and_then(|file| file.take(8193).read_to_end(&mut bytes))
+            .map_err(|_| FailureCode::UnavailableReference)?;
+        if bytes.len() > 8192 {
+            return Err(FailureCode::InvalidInput);
+        }
+        let manifest: Regression =
+            serde_json::from_slice(&bytes).map_err(|_| FailureCode::InvalidInput)?;
+        let schedule = manifest.schedule()?;
+        let lab = self.lab.as_ref().ok_or(FailureCode::UnavailableReference)?;
+        let recipe = Recipe::pin(schedule, lab.worker_hash(schedule.backend)?);
+        let key = alchemy_mcp::opaque_id()?;
+        let request = self.admit(
+            &key,
+            schedule.fingerprint(None)?,
+            Some(recipe),
+            &|| false,
+            RunKind::Experiment,
+        )?;
+        let id = request["run_id"].as_str().ok_or(FailureCode::Internal)?;
+        let journal = self.journal()?;
+        let cutoff = Instant::now() + Duration::from_millis(DEADLINE_MS + 5_000);
+        while Instant::now() < cutoff {
+            let run = journal.status(&self.workspace, id)?;
+            match run.state.as_str() {
+                "completed" => {
+                    let (_, effects) = self.confirmed_run(id)?;
+                    return if effects == 1 {
+                        Ok(json!({"run_id": id, "effects": effects}))
+                    } else {
+                        Err(FailureCode::NeedsReview)
+                    };
+                }
+                "failed" | "cancelled" => return Err(FailureCode::NeedsReview),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        journal.request_cancel(&self.workspace, id)?;
+        Err(FailureCode::Deadline)
+    }
+
     fn shutdown(&self) -> Result<(), FailureCode> {
         let owner = self.ownership.as_ref().ok_or(FailureCode::Internal)?;
         let mut accepting = owner.accepting.lock().map_err(|_| FailureCode::Internal)?;
@@ -369,7 +622,10 @@ async fn run() -> Result<ExitCode, FailureCode> {
         }
         _ => (None, rest),
     };
-    let launches = matches!(mode.to_str(), Some("stdio" | "run" | "replay"));
+    let launches = matches!(
+        mode.to_str(),
+        Some("stdio" | "run" | "replay" | "minimize" | "verify-regression")
+    );
     let coordinator = Coordinator::open(Path::new(state), workspace, lab, launches)?;
     if mode == "stdio" && rest.is_empty() {
         let service = coordinator.clone();
@@ -400,6 +656,15 @@ async fn run() -> Result<ExitCode, FailureCode> {
         }
         (Some("status"), [args]) => {
             coordinator.dispatch("ackcident_status", parse_json(args)?, &|| false)?
+        }
+        (Some("minimize"), [args]) => {
+            coordinator.dispatch("ackcident_minimize", parse_json(args)?, &|| false)?
+        }
+        (Some("export-regression"), [args]) => {
+            coordinator.dispatch("ackcident_export_regression", parse_json(args)?, &|| false)?
+        }
+        (Some("verify-regression"), [file]) => {
+            coordinator.verify_regression(Path::new(file)).await?
         }
         (Some("metrics"), []) => serde_json::to_value(coordinator.journal()?.metrics(workspace)?)
             .map_err(|_| FailureCode::Internal)?,

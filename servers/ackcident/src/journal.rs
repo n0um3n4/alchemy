@@ -10,7 +10,7 @@ use crate::{lab::Diagnostics, recipe::Recipe};
 const CAPACITY: u32 = 1024;
 const ACTIVE_CAPACITY: u32 = 4;
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
-const SCHEMA: u32 = 2;
+const SCHEMA: u32 = 3;
 
 const RUNS: &str =
     "CREATE TABLE runs_next (
@@ -57,6 +57,19 @@ pub enum Admission {
     Replay(Run),
 }
 
+pub enum RunKind<'a> {
+    Experiment,
+    Reduction(&'a str),
+    Trial(&'a str),
+}
+
+#[derive(Serialize)]
+pub struct Reduction {
+    trials: u32,
+    budget_exhausted: bool,
+    pub best_run_id: String,
+}
+
 impl Journal {
     pub fn open(path: &Path) -> Result<Self, FailureCode> {
         let mut conn = Connection::open(path).map_err(failure)?;
@@ -66,7 +79,11 @@ impl Journal {
             .map_err(failure)?;
         match schema(&conn)? {
             SCHEMA => (),
-            0 | 1 => migrate(&mut conn)?,
+            0 | 1 => {
+                migrate(&mut conn)?;
+                migrate_reductions(&mut conn)?;
+            }
+            2 => migrate_reductions(&mut conn)?,
             _ => return Err(FailureCode::UnsupportedSchema),
         }
         conn.execute_batch("PRAGMA foreign_keys = ON;")
@@ -81,6 +98,7 @@ impl Journal {
         digest: &[u8; 32],
         recipe: Option<&Recipe>,
         now: i64,
+        kind: RunKind<'_>,
     ) -> Result<Admission, FailureCode> {
         let tx = self
             .conn
@@ -112,13 +130,32 @@ impl Journal {
         let recipe = recipe.ok_or(FailureCode::UnavailableReference)?;
         let (count, active): (u32, u32) = tx
             .query_row(
-                "SELECT COUNT(*), COUNT(*) - COUNT(ended_at) FROM runs",
+                "SELECT COUNT(*), COUNT(*) FILTER (
+                    WHERE ended_at IS NULL AND trial_run_id IS NULL
+                 ) FROM runs LEFT JOIN reduction_trials
+                   ON runs.workspace = reduction_trials.workspace AND runs.run_id = trial_run_id",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(failure)?;
-        if active >= ACTIVE_CAPACITY || count >= CAPACITY {
+        if count >= CAPACITY || (!matches!(kind, RunKind::Trial(_)) && active >= ACTIVE_CAPACITY) {
             return Err(FailureCode::Busy);
+        }
+        if let RunKind::Trial(parent) = kind {
+            let available: bool = tx.query_row(
+                "SELECT EXISTS(
+                   SELECT 1 FROM reductions JOIN runs USING(workspace, run_id)
+                   WHERE workspace = ?1 AND run_id = ?2 AND state = 'running' AND cancel_requested = 0
+                   AND NOT EXISTS (
+                     SELECT 1 FROM reduction_trials trial JOIN runs child
+                     ON trial.workspace = child.workspace AND trial.trial_run_id = child.run_id
+                     WHERE trial.workspace = ?1 AND trial.parent_run_id = ?2 AND child.ended_at IS NULL
+                   )
+                 )", params![workspace, parent], |row| row.get(0),
+            ).map_err(failure)?;
+            if !available {
+                return Err(FailureCode::Cancelled);
+            }
         }
         let id = alchemy_mcp::opaque_id()?;
         tx.execute(
@@ -133,6 +170,24 @@ impl Journal {
             params![workspace, id, encoded],
         )
         .map_err(failure)?;
+        match kind {
+            RunKind::Experiment => (),
+            RunKind::Reduction(source) => {
+                tx.execute(
+                    "INSERT INTO reductions (workspace, run_id, best_run_id) VALUES (?1, ?2, ?3)",
+                    params![workspace, id, source],
+                )
+                .map_err(failure)?;
+            }
+            RunKind::Trial(parent) => {
+                tx.execute(
+                    "INSERT INTO reduction_trials (workspace, trial_run_id, parent_run_id)
+                     VALUES (?1, ?2, ?3)",
+                    params![workspace, id, parent],
+                )
+                .map_err(failure)?;
+            }
+        }
         tx.commit().map_err(failure)?;
         Ok(Admission::Start(id))
     }
@@ -199,7 +254,10 @@ impl Journal {
     pub fn request_cancel(&self, workspace: &str, id: &str) -> Result<Run, FailureCode> {
         self.conn
             .execute(
-                "UPDATE runs SET cancel_requested = 1 WHERE workspace = ?1 AND run_id = ?2 AND ended_at IS NULL",
+                "UPDATE runs SET cancel_requested = 1 WHERE workspace = ?1 AND ended_at IS NULL
+                 AND (run_id = ?2 OR run_id IN (
+                   SELECT trial_run_id FROM reduction_trials WHERE workspace = ?1 AND parent_run_id = ?2
+                 ))",
                 params![workspace, id],
             )
             .map_err(failure)?;
@@ -209,7 +267,11 @@ impl Journal {
     pub fn cancel_requested(&self, workspace: &str, id: &str) -> Result<bool, FailureCode> {
         self.conn
             .query_row(
-                "SELECT cancel_requested FROM runs WHERE workspace = ?1 AND run_id = ?2 AND ended_at IS NULL",
+                "SELECT run.cancel_requested OR COALESCE(parent.cancel_requested, 0)
+                 FROM runs run LEFT JOIN reduction_trials trial
+                   ON run.workspace = trial.workspace AND run.run_id = trial.trial_run_id
+                 LEFT JOIN runs parent ON parent.workspace = trial.workspace AND parent.run_id = trial.parent_run_id
+                 WHERE run.workspace = ?1 AND run.run_id = ?2 AND run.ended_at IS NULL",
                 params![workspace, id],
                 |row| row.get(0),
             )
@@ -278,9 +340,12 @@ impl Journal {
     pub fn metrics(&self, workspace: &str) -> Result<Metrics, FailureCode> {
         self.conn
             .query_row(
-                "SELECT COUNT(*) - COUNT(ended_at), COALESCE(SUM(reconciliation_error), 0),
+                "SELECT COUNT(*) FILTER (WHERE ended_at IS NULL AND trial_run_id IS NULL),
+                    COALESCE(SUM(reconciliation_error), 0),
                     COALESCE(SUM(unexpected_retry), 0), COALESCE(SUM(cleanup_failure), 0)
-             FROM runs LEFT JOIN run_diagnostics USING (workspace, run_id) WHERE workspace = ?1",
+             FROM runs LEFT JOIN run_diagnostics USING (workspace, run_id)
+             LEFT JOIN reduction_trials ON runs.workspace = reduction_trials.workspace AND runs.run_id = trial_run_id
+             WHERE runs.workspace = ?1",
                 [workspace],
                 |row| {
                     Ok(Metrics {
@@ -292,6 +357,42 @@ impl Journal {
                 },
             )
             .map_err(failure)
+    }
+
+    pub fn reduction(&self, workspace: &str, id: &str) -> Result<Option<Reduction>, FailureCode> {
+        self.conn
+            .query_row(
+                "SELECT trials, budget_exhausted, best_run_id FROM reductions
+             WHERE workspace = ?1 AND run_id = ?2",
+                params![workspace, id],
+                |row| {
+                    Ok(Reduction {
+                        trials: row.get(0)?,
+                        budget_exhausted: row.get(1)?,
+                        best_run_id: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(failure)
+    }
+
+    pub fn update_reduction(
+        &self,
+        workspace: &str,
+        id: &str,
+        best: &str,
+        trials: u32,
+        exhausted: bool,
+    ) -> Result<(), FailureCode> {
+        self.conn
+            .execute(
+                "UPDATE reductions SET best_run_id = ?3, trials = ?4, budget_exhausted = ?5
+             WHERE workspace = ?1 AND run_id = ?2",
+                params![workspace, id, best, trials, exhausted],
+            )
+            .map_err(failure)?;
+        Ok(())
     }
 }
 
@@ -308,7 +409,7 @@ fn migrate(conn: &mut Connection) -> Result<(), FailureCode> {
         .map_err(failure)?;
     let prior = schema(&tx)?;
     match prior {
-        SCHEMA => return tx.commit().map_err(failure),
+        2 | SCHEMA => return tx.commit().map_err(failure),
         0 | 1 => (),
         _ => return Err(FailureCode::UnsupportedSchema),
     }
@@ -369,6 +470,40 @@ fn migrate(conn: &mut Connection) -> Result<(), FailureCode> {
     if violated {
         return Err(FailureCode::UnsupportedSchema);
     }
+    tx.pragma_update(None, "user_version", 2).map_err(failure)?;
+    tx.commit().map_err(failure)
+}
+
+fn migrate_reductions(conn: &mut Connection) -> Result<(), FailureCode> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(failure)?;
+    match schema(&tx)? {
+        SCHEMA => return tx.commit().map_err(failure),
+        2 => (),
+        _ => return Err(FailureCode::UnsupportedSchema),
+    }
+    tx.execute_batch(
+        "CREATE TABLE reductions (
+           workspace TEXT NOT NULL,
+           run_id TEXT NOT NULL,
+           best_run_id TEXT NOT NULL,
+           trials INTEGER NOT NULL DEFAULT 0 CHECK (trials BETWEEN 0 AND 8),
+           budget_exhausted INTEGER NOT NULL DEFAULT 0 CHECK (budget_exhausted IN (0, 1)),
+           PRIMARY KEY (workspace, run_id),
+           FOREIGN KEY (workspace, run_id) REFERENCES runs (workspace, run_id),
+           FOREIGN KEY (workspace, best_run_id) REFERENCES runs (workspace, run_id)
+         ) STRICT;
+         CREATE TABLE reduction_trials (
+           workspace TEXT NOT NULL,
+           trial_run_id TEXT NOT NULL,
+           parent_run_id TEXT NOT NULL,
+           PRIMARY KEY (workspace, trial_run_id),
+           FOREIGN KEY (workspace, trial_run_id) REFERENCES runs (workspace, run_id),
+           FOREIGN KEY (workspace, parent_run_id) REFERENCES reductions (workspace, run_id)
+         ) STRICT;",
+    )
+    .map_err(failure)?;
     tx.pragma_update(None, "user_version", SCHEMA)
         .map_err(failure)?;
     tx.commit().map_err(failure)
