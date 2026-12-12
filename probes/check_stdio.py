@@ -4,8 +4,11 @@ import asyncio
 import json
 from pathlib import Path
 
+from jsonschema import Draft202012Validator
+
 
 ROOT = Path(__file__).resolve().parents[1]
+PROBE_TOOL = json.loads((ROOT / "contracts/v1/probe-tool.json").read_text(encoding="utf8"))
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 PROTOCOL = "io.modelcontextprotocol/protocolVersion"
@@ -98,14 +101,16 @@ async def exercise(label, command, cwd, version):
 
         listing = await request(process, 3, "tools/list", meta)
         tools = listing["result"]["tools"]
-        assert [tool["name"] for tool in tools] == ["alchemy_probe"], listing
-        for schema in ("inputSchema", "outputSchema"):
-            assert tools[0][schema]["additionalProperties"] is False, listing
+        assert len(tools) == 1, listing
+        advertised = {key: tools[0].get(key) for key in PROBE_TOOL}
+        assert advertised == PROBE_TOOL, listing
 
-        call = {**meta, "name": "alchemy_probe", "arguments": {"id": "test_order-1"}}
+        call = {**meta, "name": PROBE_TOOL["name"], "arguments": {"id": "test_order-1"}}
+        Draft202012Validator(PROBE_TOOL["inputSchema"]).validate(call["arguments"])
         result = await request(process, 4, "tools/call", call, split=True)
         expected = {"id": "test_order-1", "revision": "probe_v1"}
         assert result["result"]["structuredContent"] == expected, result
+        Draft202012Validator(PROBE_TOOL["outputSchema"]).validate(result["result"]["structuredContent"])
         assert json.loads(result["result"]["content"][0]["text"]) == expected, result
 
         marker = "synthetic_rejected_field"
