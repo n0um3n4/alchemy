@@ -2,7 +2,7 @@ defmodule Alchemy.Blackbox.Cli do
   @moduledoc false
   require Logger
   alias Alchemy.{Artifact, Trace}
-  alias Alchemy.Blackbox.{Ordering, Otlp, Server, Store}
+  alias Alchemy.Blackbox.{Deployment, Ordering, Otlp, Server, Store}
 
   def main(args) do
     Logger.configure(level: :none)
@@ -49,6 +49,34 @@ defmodule Alchemy.Blackbox.Cli do
 
   defp run(["index", directory, workspace, id]) do
     with {:ok, store} <- Store.open(directory, workspace), do: Store.get(store, id, "otlp")
+  end
+
+  defp run(["import-deployment", directory, workspace, id, file]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         {:ok, bytes} <- read(file),
+         {:ok, evidence} <- Deployment.seal(bytes),
+         :ok <- Store.put(store, id, "deployment", evidence) do
+      {:ok, Map.take(evidence, ["normalizer", "source_sha256"])}
+    end
+  end
+
+  defp run(["deployment", directory, workspace, source, rollout, operation]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         {:ok, evidence} <- Store.get(store, source, "deployment") do
+      Deployment.compare(evidence, source, rollout, operation)
+    end
+  end
+
+  defp run(["deployment-evidence", directory, workspace, source, seq]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         {ordinal, ""} when ordinal > 0 <- Integer.parse(seq),
+         {:ok, evidence} <- Store.get(store, source, "deployment"),
+         %{} = record <-
+           Enum.find(evidence["deployments"] ++ evidence["cohorts"], &(&1["seq"] == ordinal)) do
+      {:ok, Map.put(record, "source_id", source)}
+    else
+      _ -> {:error, :unavailable_reference}
+    end
   end
 
   defp run(["report", directory, workspace, id]) do
