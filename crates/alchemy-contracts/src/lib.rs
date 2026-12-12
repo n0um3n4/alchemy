@@ -12,7 +12,7 @@ mod incident_report;
 pub mod tool_failure;
 mod trace;
 mod verdict;
-pub use agent_run::check_agent_run_envelope;
+pub use agent_run::{AgentRunReferences, agent_run_references, check_agent_run_envelope};
 pub use entropy::{
     ImpactReportReferences, check_git_diff_delta, check_git_diff_envelope,
     check_impact_report_envelope, impact_report_references,
