@@ -4,7 +4,7 @@ The host binds each stdio connection to a workspace and principal. An operator e
 
 | Server | Host-authorized capability | Required input and boundary |
 |---|---|---|
-| ACKcident | Run a registered experiment in a disposable lab | A reviewed scenario and operator-provisioned queue and database. The host selects the backend. |
+| ACKcident | Run a registered experiment in a disposable lab | A reviewed scenario, registered backend and operator-provisioned queue and database. |
 | Paradox | Read a history and check a registered model | An opaque history ID in the caller's scope with a current read grant. |
 | Blackbox | Investigate a sealed local case | An opaque case ID registered by the importer. Investigation runs offline. |
 | Entropy | Inspect immutable registered source and Git history | A snapshot, diff or history ID. Extraction reads static source. |
