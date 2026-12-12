@@ -14,6 +14,7 @@ const MAX_OBJECTS: usize = 512;
 const MAX_FILE: usize = 64 * 1024;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "target", "_build", "deps", "vendor"];
+pub const EXTRACTOR_REVISION: &str = "entropy_static_v1";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Source {
@@ -31,6 +32,8 @@ pub struct Unresolved {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub index_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extractor_revision: Option<String>,
     pub sources: BTreeMap<String, Source>,
     pub edges: Vec<Edge>,
     pub unresolved: Vec<Unresolved>,
@@ -59,6 +62,7 @@ pub fn read(root: &Path, id: &str) -> Result<Snapshot, FailureCode> {
     let mut bytes_read = 0;
     let mut snapshot = Snapshot {
         index_id: id.into(),
+        extractor_revision: Some(EXTRACTOR_REVISION.into()),
         sources: BTreeMap::new(),
         edges: Vec::new(),
         unresolved: Vec::new(),

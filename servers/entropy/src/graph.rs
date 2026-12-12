@@ -110,20 +110,30 @@ pub fn cycles(nodes: &BTreeSet<String>, edges: &[Edge]) -> Vec<Vec<Edge>> {
         .into_iter()
         .filter_map(|component| {
             let root = component.first()?;
-            let first = edges
-                .iter()
-                .find(|edge| &edge.from == root && component.contains(&edge.to))?;
-            let mut cycle = vec![first.clone()];
-            if &first.to != root {
-                cycle.extend(shortest_path(
-                    edges,
-                    &first.to,
-                    &BTreeSet::from([root.clone()]),
-                )?);
-            }
-            Some(cycle)
+            cycle_witness(&component, edges, root)
         })
         .collect()
+}
+
+pub fn cycle_witness(
+    component: &BTreeSet<String>,
+    edges: &[Edge],
+    root: &str,
+) -> Option<Vec<Edge>> {
+    let first = edges.iter().find(|edge| {
+        edge.from == root
+            && component.contains(&edge.to)
+            && (component.len() == 1 || edge.to != root)
+    })?;
+    let mut cycle = vec![first.clone()];
+    if first.to != root {
+        cycle.extend(shortest_path(
+            edges,
+            &first.to,
+            &BTreeSet::from([root.into()]),
+        )?);
+    }
+    Some(cycle)
 }
 
 #[cfg(test)]

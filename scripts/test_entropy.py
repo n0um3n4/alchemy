@@ -19,7 +19,7 @@ from check_stdio import (LEGACY, MODERN, PRODUCT_TOOLS, check_tool_failure,
 
 
 TOOLS = {name: PRODUCT_TOOLS[name] for name in (
-    "entropy_index", "entropy_impact", "entropy_explain",
+    "entropy_index", "entropy_impact", "entropy_explain", "entropy_drift",
 )}
 ORACLE = ROOT / "servers/entropy/tests/reference-oracle.json"
 RUST_CONSUMER = """use crate::dep_a;

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod drift;
 mod graph;
 mod parser;
 mod snapshot;
@@ -27,6 +28,10 @@ const TOOLS: &[(&str, &str)] = &[
         "entropy_explain",
         "Find a shortest observed path from a module to a changed dependency.",
     ),
+    (
+        "entropy_drift",
+        "Compare observed layer violations and dependency cycles under a registered policy.",
+    ),
 ];
 
 #[derive(Deserialize)]
@@ -46,6 +51,13 @@ struct ImpactArgs {
 struct ExplainArgs {
     report_id: String,
     module: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DriftArgs {
+    diff_id: String,
+    policy_id: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -189,6 +201,14 @@ fn dispatch(
         "entropy_explain" => {
             let args: ExplainArgs = decode_args(args)?;
             explain(store, &args.report_id, &args.module)
+        }
+        "entropy_drift" => {
+            let request: DriftArgs = decode_args(args)?;
+            let diff: Diff = store.get(Kind::Diff, &request.diff_id)?;
+            let base: Snapshot = store.get(Kind::Snapshot, &diff.base)?;
+            let head: Snapshot = store.get(Kind::Snapshot, &diff.head)?;
+            let report = drift::compare(&base, &head, &request.policy_id, cancelled)?;
+            serde_json::to_value(report).map_err(|_| FailureCode::Internal)
         }
         _ => Err(FailureCode::InvalidInput),
     }
