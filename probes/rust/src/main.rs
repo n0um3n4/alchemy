@@ -15,9 +15,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{borrow::Cow, io, path::Path, process::ExitCode, time::Duration};
 use strict_input::FrameError;
+use tool_fixtures::ToolFixtures;
 
 mod reservation;
 mod strict_input;
+mod tool_fixtures;
 
 const REVISION: &str = "probe_v1";
 const SLOW_FIXTURE: &str = "test_deadline";
@@ -26,24 +28,39 @@ const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
 
-struct Probe {
-    tool: Tool,
-    operation: Operation,
+enum Probe {
+    Echo(Tool),
+    Reservation {
+        tool: Tool,
+        ledger: ReservationProbe,
+    },
+    Fixtures(ToolFixtures),
 }
 
-enum Operation {
-    Echo,
-    Reservation(ReservationProbe),
-}
-
-impl Operation {
+impl Probe {
     fn configured() -> Result<Self, FailureCode> {
         let mut args = std::env::args_os().skip(1);
         let flag = args.next();
         match (flag.as_deref(), args.next(), args.next()) {
-            (None, None, None) => Ok(Self::Echo),
+            (None, None, None) => load_tool(
+                include_str!("../../../contracts/v1/probe-tool.json"),
+                "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline.",
+            )
+            .map(Self::Echo)
+            .map_err(|_| FailureCode::Internal),
             (Some(flag), Some(path), None) if flag == "--reservation-ledger" => {
-                ReservationProbe::open(Path::new(&path)).map(Self::Reservation)
+                let tool = load_tool(
+                    include_str!("../../../contracts/v1/reservation-probe.json"),
+                    "Record one synthetic reservation. An identical request key replays its effect for seven days.",
+                )
+                .map_err(|_| FailureCode::Internal)?;
+                let ledger = ReservationProbe::open(Path::new(&path))?;
+                Ok(Self::Reservation { tool, ledger })
+            }
+            (Some(flag), Some(row), None) if flag == "--tool-fixtures" => {
+                let row = row.to_str().and_then(|value| value.parse::<usize>().ok())
+                    .ok_or(FailureCode::InvalidInput)?;
+                ToolFixtures::load(row).map(Self::Fixtures)
             }
             _ => Err(FailureCode::InvalidInput),
         }
@@ -58,35 +75,22 @@ struct ProbeContract {
     output_schema: JsonObject,
 }
 
-impl Probe {
-    fn load(operation: Operation) -> serde_json::Result<Self> {
-        let (source, description) = match &operation {
-            Operation::Echo => (
-                include_str!("../../../contracts/v1/probe-tool.json"),
-                "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline.",
-            ),
-            Operation::Reservation(_) => (
-                include_str!("../../../contracts/v1/reservation-probe.json"),
-                "Record one synthetic reservation. An identical request key replays its effect for seven days.",
-            ),
-        };
-        let contract: ProbeContract = serde_json::from_str(source)?;
-        let inputs: Value =
-            serde_json::from_str(include_str!("../../../contracts/v1/tool-inputs.json"))?;
-        let results: Value =
-            serde_json::from_str(include_str!("../../../contracts/v1/tool-results.json"))?;
-        let output = JsonObject::from_iter([
-            ("type".into(), json!("object")),
-            ("$defs".into(), json!({"id": inputs["$defs"]["id"]})),
-            (
-                "oneOf".into(),
-                json!([contract.output_schema, results["error"]]),
-            ),
-        ]);
-        let tool = Tool::new(contract.name, description, contract.input_schema)
-            .with_raw_output_schema(output.into());
-        Ok(Self { tool, operation })
-    }
+fn load_tool(source: &str, description: &'static str) -> serde_json::Result<Tool> {
+    let contract: ProbeContract = serde_json::from_str(source)?;
+    let inputs: Value =
+        serde_json::from_str(include_str!("../../../contracts/v1/tool-inputs.json"))?;
+    let results: Value =
+        serde_json::from_str(include_str!("../../../contracts/v1/tool-results.json"))?;
+    let output = JsonObject::from_iter([
+        ("type".into(), json!("object")),
+        ("$defs".into(), json!({"id": inputs["$defs"]["id"]})),
+        (
+            "oneOf".into(),
+            json!([contract.output_schema, results["error"]]),
+        ),
+    ]);
+    Ok(Tool::new(contract.name, description, contract.input_schema)
+        .with_raw_output_schema(output.into()))
 }
 
 fn tool_failure(code: FailureCode) -> Result<CallToolResponse, ErrorData> {
@@ -126,7 +130,11 @@ impl ServerHandler for Probe {
         if request.and_then(|page| page.cursor).is_some() {
             return Err(ErrorData::invalid_params("Invalid cursor", None));
         }
-        Ok(ListToolsResult::with_all_items(vec![self.tool.clone()]))
+        let tools = match self {
+            Self::Echo(tool) | Self::Reservation { tool, .. } => vec![tool.clone()],
+            Self::Fixtures(fixtures) => fixtures.list(),
+        };
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -134,11 +142,16 @@ impl ServerHandler for Probe {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if request.name != self.tool.name {
+        let (tool, ledger) = match self {
+            Self::Echo(tool) => (tool, None),
+            Self::Reservation { tool, ledger } => (tool, Some(ledger)),
+            Self::Fixtures(fixtures) => return fixtures.call(request),
+        };
+        if request.name != tool.name {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
-        if let Operation::Reservation(probe) = &self.operation {
-            return match probe.reserve(request.arguments, context).await {
+        if let Some(ledger) = ledger {
+            return match ledger.reserve(request.arguments, context).await {
                 Ok(admission) => {
                     let (effect_id, replayed) = match admission {
                         Admission::Committed(id) => (id, false),
@@ -183,11 +196,7 @@ impl ServerHandler for Probe {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let Ok(operation) = Operation::configured() else {
-        eprintln!("probe_start_failed");
-        return ExitCode::FAILURE;
-    };
-    let Ok(probe) = Probe::load(operation) else {
+    let Ok(probe) = Probe::configured() else {
         eprintln!("probe_start_failed");
         return ExitCode::FAILURE;
     };

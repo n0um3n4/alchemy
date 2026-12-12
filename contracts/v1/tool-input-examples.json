@@ -2,6 +2,9 @@
   "ackcident_list_scenarios": [{}],
   "ackcident_run": [
     {"scenario": "worker_crash_after_commit", "variant": "naive", "seed": 0, "request_key": "demo_1"},
+    {"scenario": "worker_crash_after_commit", "variant": "naive", "seed": 7, "request_key": "demo_1"},
+    {"scenario": "worker_crash_after_commit", "variant": "naive", "seed": 7, "request_key": "demo_1",
+     "backend": "rabbitmq"},
     {"scenario": "worker_crash_after_commit", "variant": "idempotent", "seed": 4294967295,
      "request_key": "demo_2", "backend": "rabbitmq"}
   ],
