@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir test-probe build-artifact-compat test-artifact-compat test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir test-probe build-artifact-compat test-artifact-compat test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -88,6 +88,9 @@ test-report-compat: build-artifact-compat ## Compare Rust and Elixir incident re
 
 test-entropy-compat: build-artifact-compat ## Compare Rust and Elixir Entropy artifact acceptance
 	$(PYTHON) scripts/check_artifact_compat.py entropy
+
+test-agent-run-compat: build-artifact-compat ## Compare Rust and Elixir Synapse agent run acceptance
+	$(PYTHON) scripts/check_artifact_compat.py agent_run
 
 test: test-plan test-rust test-elixir ## Run all starter tests
 

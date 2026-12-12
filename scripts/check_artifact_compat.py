@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from agent_run_vectors import agent_run_envelopes
 from demo import ROOT, fixtures
 from entropy_vectors import git_diff_envelopes, impact_report_envelopes
 from incident_report_vectors import incident_report_envelopes
@@ -344,8 +345,10 @@ def compare(label, mode, rust_command, cases):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("history", "verdict", "failure_trace", "incident_report", "entropy"),
-                        nargs="?")
+    parser.add_argument(
+        "kind", choices=("history", "verdict", "failure_trace", "incident_report", "entropy", "agent_run"),
+        nargs="?",
+    )
     kind = parser.parse_args().kind
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT,
@@ -368,6 +371,8 @@ def main():
         compare("Git diff envelope", "git_diff", [adapter, "git_diff"], list(git_diff_envelopes()))
         compare("impact report envelope", "impact_report", [adapter, "impact_report"],
                 list(impact_report_envelopes()))
+    if kind in (None, "agent_run"):
+        compare("agent run envelope", "agent_run", [adapter, "agent_run"], list(agent_run_envelopes()))
 
 
 if __name__ == "__main__":
