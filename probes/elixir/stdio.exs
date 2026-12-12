@@ -9,7 +9,7 @@ server =
     _ -> {:error, :start_failed}
   end
 
-with {:ok, module} <- server, :ok <- Alchemy.StdioProbe.Stdio.run(module) do
+with {:ok, module} <- server, :ok <- Alchemy.MCP.Stdio.run(module) do
   System.stop(0)
 else
   {:error, reason} ->

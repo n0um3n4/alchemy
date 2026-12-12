@@ -1,7 +1,6 @@
-defmodule Alchemy.StdioProbe.Stdio do
+defmodule Alchemy.MCP.Stdio do
   @moduledoc false
 
-  alias Alchemy.StdioProbe.Server
   alias Anubis.MCP.{Error, Message}
   alias Anubis.Server.Session
 
@@ -11,9 +10,9 @@ defmodule Alchemy.StdioProbe.Stdio do
   @max_pending 16
   @version_key "io.modelcontextprotocol/protocolVersion"
   @context %{type: :stdio}
-  @task_supervisor Alchemy.StdioProbe.TaskSupervisor
+  @task_supervisor Alchemy.MCP.TaskSupervisor
 
-  def run(server_module \\ Server) do
+  def run(server_module) do
     {:ok, _} = Task.Supervisor.start_link(name: @task_supervisor)
     # Stateless requests carry their own version. Keep the legacy handshake
     # confined to the session that only receives legacy calls.

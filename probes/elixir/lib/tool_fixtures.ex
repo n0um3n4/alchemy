@@ -5,7 +5,8 @@ defmodule Alchemy.StdioProbe.FixtureServer do
     version: "0.0.1",
     capabilities: [:tools]
 
-  alias Alchemy.StdioProbe.{Failure, Server}
+  alias Alchemy.MCP.Tools
+  alias Alchemy.StdioProbe.Server
   alias Anubis.Server.Component.Tool
   alias Anubis.Server.Response
 
@@ -72,7 +73,7 @@ defmodule Alchemy.StdioProbe.FixtureServer do
       result = Application.fetch_env!(:alchemy_stdio_probe, :fixture_results) |> Map.fetch!(name)
       {:reply, Response.structured(Response.tool(), result), frame}
     else
-      Failure.reply(:invalid_input, frame)
+      Tools.reply({:error, :invalid_input}, frame)
     end
   end
 
