@@ -11,20 +11,9 @@ defmodule Alchemy.Trace do
 
   @spec investigate_envelope(binary()) :: {:ok, map()} | {:error, :invalid_trace}
   def investigate_envelope(input) do
-    with {:ok,
-          %{
-            "schema_version" => 1,
-            "kind" => "failure_trace",
-            "producer" => "ackcident",
-            "artifact_id" => source,
-            "run_id" => run,
-            "payload" => payload
-          } = envelope}
-         when map_size(envelope) == 6 <- Artifact.decode(input),
-         true <- Artifact.valid_id?(run) do
-      investigate(source, payload)
-    else
-      _ -> {:error, :invalid_trace}
+    case Artifact.decode_original_envelope(input, "failure_trace", "ackcident") do
+      {:ok, source, payload} -> investigate(source, payload)
+      {:error, :invalid_artifact} -> {:error, :invalid_trace}
     end
   end
 

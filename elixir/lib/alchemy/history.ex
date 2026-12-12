@@ -15,20 +15,9 @@ defmodule Alchemy.History do
 
   @spec validate_envelope(binary()) :: :ok | {:error, :invalid_history}
   def validate_envelope(input) do
-    with {:ok,
-          %{
-            "schema_version" => 1,
-            "kind" => "history",
-            "producer" => "ackcident",
-            "artifact_id" => artifact,
-            "run_id" => run,
-            "payload" => payload
-          } = envelope}
-         when map_size(envelope) == 6 <- Artifact.decode(input),
-         true <- Artifact.valid_id?(artifact) and Artifact.valid_id?(run) do
-      validate_payload(payload)
-    else
-      _ -> {:error, :invalid_history}
+    case Artifact.decode_original_envelope(input, "history", "ackcident") do
+      {:ok, _artifact, payload} -> validate_payload(payload)
+      {:error, :invalid_artifact} -> {:error, :invalid_history}
     end
   end
 
