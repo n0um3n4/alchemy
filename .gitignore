@@ -2,6 +2,10 @@
 /elixir/_build/
 /elixir/deps/
 /elixir/erl_crash.dump
+/elixir/ackcident/_build/
+/elixir/ackcident/deps/
+/elixir/ackcident/erl_crash.dump
+/elixir/ackcident/ackcident_lab
 /probes/elixir/_build/
 /probes/elixir/deps/
 /probes/elixir/erl_crash.dump
