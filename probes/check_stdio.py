@@ -1,77 +1,111 @@
 """Exercise the test-only servers through stdio JSON-RPC."""
 
+import argparse
 import asyncio
+from hashlib import sha256
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROBE_TOOL = json.loads((ROOT / "contracts/v1/probe-tool.json").read_text(encoding="utf8"))
+PROBE_CONTRACT = (ROOT / "contracts/v1/probe-tool.json").read_bytes()
+PROBE_TOOL = json.loads(PROBE_CONTRACT)
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 TIMEOUT = 10
 MAX_FRAME = 1024 * 1024
+INLINE_BYTES = 4096
 
 
-async def send(process, frame, split=False):
-    encoded = json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n"
-    if split:
-        process.stdin.write(encoded[:5])
-        await asyncio.wait_for(process.stdin.drain(), TIMEOUT)
-        encoded = encoded[5:]
-    process.stdin.write(encoded)
-    await asyncio.wait_for(process.stdin.drain(), TIMEOUT)
+class Wire:
+    def __init__(self, process):
+        self.process = process
+        self.events = []
+
+    def record(self, stream, data):
+        event = {"stream": stream, "bytes": len(data), "sha256": sha256(data).hexdigest()}
+        if len(data) <= INLINE_BYTES:
+            try:
+                event["text"] = data.decode("utf8")
+            except UnicodeDecodeError:
+                event["hex"] = data.hex()
+        self.events.append(event)
+
+    async def write(self, data):
+        self.process.stdin.write(data)
+        await asyncio.wait_for(self.process.stdin.drain(), TIMEOUT)
+        self.record("stdin", data)
+
+    async def send(self, frame, split=False):
+        encoded = json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n"
+        if split:
+            await self.write(encoded[:5])
+            encoded = encoded[5:]
+        await self.write(encoded)
+
+    async def receive(self):
+        line = await asyncio.wait_for(self.process.stdout.readline(), TIMEOUT)
+        assert line.endswith(b"\n"), "EOF while waiting for a complete probe response"
+        response = json.loads(line)
+        assert response["jsonrpc"] == "2.0", response
+        assert ("result" in response) != ("error" in response), response
+        self.record("stdout", line)
+        return response
+
+    async def request(self, request_id, method, params, *, split=False):
+        await self.send({"id": request_id, "method": method, "params": params}, split)
+        response = await self.receive()
+        assert response["id"] == request_id, response
+        return response
+
+    async def finish(self, data=None):
+        if data is None:
+            self.process.stdin.close()
+        else:
+            self.record("stdin", data)
+        self.events.append({"stream": "stdin", "eof": True})
+        stdout, stderr = await asyncio.wait_for(self.process.communicate(data), TIMEOUT)
+        if stdout:
+            self.record("stdout", stdout)
+        if stderr:
+            self.record("stderr", stderr)
+        return stdout, stderr
 
 
-async def receive(process):
-    line = await asyncio.wait_for(process.stdout.readline(), TIMEOUT)
-    assert line, "EOF while waiting for a probe response"
-    response = json.loads(line)
-    assert response["jsonrpc"] == "2.0", response
-    assert ("result" in response) != ("error" in response), response
-    return response
-
-
-async def request(process, request_id, method, params, *, split=False):
-    await send(process, {"id": request_id, "method": method, "params": params}, split)
-    response = await receive(process)
-    assert response["id"] == request_id, response
-    return response
-
-
-async def exercise_deadline(process, slow):
-    response = await request(process, 7, "tools/call", slow)
+async def exercise_deadline(wire, slow):
+    response = await wire.request(7, "tools/call", slow)
     assert response["result"]["isError"] is True, response
     assert response["result"]["structuredContent"] == {"code": "deadline"}, response
 
 
-async def exercise_cancellation(process, slow, call, meta):
-    await send(process, {"id": 8, "method": "tools/call", "params": slow})
-    await send(process, {
+async def exercise_cancellation(wire, slow, call, meta):
+    await wire.send({"id": 8, "method": "tools/call", "params": slow})
+    await wire.send({
         "method": "notifications/cancelled",
         "params": {**meta, "requestId": 8},
     })
     # The second slow request keeps the connection open past the cancelled
     # request's deadline. A stray result for 8 fails the response ID check.
-    response = await request(process, 9, "tools/call", slow)
+    response = await wire.request(9, "tools/call", slow)
     assert response["result"]["structuredContent"] == {"code": "deadline"}, response
-    response = await request(process, 10, "tools/call", call)
+    response = await wire.request(10, "tools/call", call)
     assert response["result"]["isError"] is False, response
 
 
-async def exercise_duplicate_key(process, call):
+async def exercise_duplicate_key(wire, call):
     frame = json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": call})
     frame = frame.replace('"id": "test_order-1"', r'"id": "test_order-1", "\u0069d": "other_order"')
-    process.stdin.write(frame.encode() + b"\n")
-    await send(process, {"id": 12, "method": "tools/call", "params": call})
-    rejected = await receive(process)
+    await wire.write(frame.encode() + b"\n")
+    await wire.send({"id": 12, "method": "tools/call", "params": call})
+    rejected = await wire.receive()
     if rejected["id"] is None:
         assert rejected["error"]["code"] == -32700, rejected
-        valid = await receive(process)
+        valid = await wire.receive()
     else:
         valid = rejected
     assert valid["id"] == 12, valid
@@ -83,23 +117,24 @@ async def exercise(label, command, cwd, version):
         *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
+    wire = Wire(process)
     try:
         if version == MODERN:
             meta = {"_meta": {PROTOCOL: MODERN, CAPABILITIES: {}}}
-            discovery = await request(process, 1, "server/discover", meta)
+            discovery = await wire.request(1, "server/discover", meta)
             assert MODERN in discovery["result"]["supportedVersions"], discovery
             unsupported = {"_meta": {PROTOCOL: "2099-01-01", CAPABILITIES: {}}}
-            assert "error" in await request(process, 2, "tools/list", unsupported)
+            assert "error" in await wire.request(2, "tools/list", unsupported)
         else:
             meta = {}
-            initialization = await request(process, 1, "initialize", {
+            initialization = await wire.request(1, "initialize", {
                 "protocolVersion": LEGACY, "capabilities": {},
                 "clientInfo": {"name": "alchemy-wire-check", "version": "1"},
             })
             assert initialization["result"]["protocolVersion"] == LEGACY, initialization
-            await send(process, {"method": "notifications/initialized"})
+            await wire.send({"method": "notifications/initialized"})
 
-        listing = await request(process, 3, "tools/list", meta)
+        listing = await wire.request(3, "tools/list", meta)
         tools = listing["result"]["tools"]
         assert len(tools) == 1, listing
         advertised = {key: tools[0].get(key) for key in PROBE_TOOL}
@@ -107,7 +142,7 @@ async def exercise(label, command, cwd, version):
 
         call = {**meta, "name": PROBE_TOOL["name"], "arguments": {"id": "test_order-1"}}
         Draft202012Validator(PROBE_TOOL["inputSchema"]).validate(call["arguments"])
-        result = await request(process, 4, "tools/call", call, split=True)
+        result = await wire.request(4, "tools/call", call, split=True)
         expected = {"id": "test_order-1", "revision": "probe_v1"}
         assert result["result"]["structuredContent"] == expected, result
         Draft202012Validator(PROBE_TOOL["outputSchema"]).validate(result["result"]["structuredContent"])
@@ -115,39 +150,36 @@ async def exercise(label, command, cwd, version):
 
         marker = "synthetic_rejected_field"
         invalid = {**call, "arguments": {"id": "test_order-1", "extra": marker}}
-        response = await request(process, 5, "tools/call", invalid)
+        response = await wire.request(5, "tools/call", invalid)
         assert response.get("error", {}).get("code") == -32602, response
         assert marker not in json.dumps(response)
 
-        process.stdin.write(b"{malformed_json\n")
-        await send(process, {"id": 6, "method": "tools/call", "params": call})
-        recovered = await receive(process)
+        await wire.write(b"{malformed_json\n")
+        await wire.send({"id": 6, "method": "tools/call", "params": call})
+        recovered = await wire.receive()
         if recovered["id"] is None:
             assert recovered["error"]["code"] == -32700, recovered
-            recovered = await receive(process)
+            recovered = await wire.receive()
         assert recovered["id"] == 6 and recovered["result"]["structuredContent"] == expected
 
         slow = {**call, "arguments": {"id": "test_deadline"}}
-        await exercise_deadline(process, slow)
-        await exercise_cancellation(process, slow, call, meta)
-        await exercise_duplicate_key(process, call)
+        await exercise_deadline(wire, slow)
+        await exercise_cancellation(wire, slow, call, meta)
+        await exercise_duplicate_key(wire, call)
 
         frame = json.dumps({
             "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": call,
         }).encode()
-        process.stdin.write(frame.ljust(MAX_FRAME, b" ") + b"\n")
-        await asyncio.wait_for(process.stdin.drain(), TIMEOUT)
-        boundary = await receive(process)
+        await wire.write(frame.ljust(MAX_FRAME, b" ") + b"\n")
+        boundary = await wire.receive()
         assert boundary["id"] == 13 and boundary["result"]["structuredContent"] == expected
 
         # A syntactically complete object still needs a newline to be a frame.
         tail = json.dumps({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": call}).encode()
         if version == LEGACY:
             tail = tail.ljust(MAX_FRAME, b" ")
-        process.stdin.write(tail)
-        await asyncio.wait_for(process.stdin.drain(), TIMEOUT)
-        process.stdin.close()
-        remaining, stderr = await asyncio.wait_for(process.communicate(), TIMEOUT)
+        await wire.write(tail)
+        remaining, stderr = await wire.finish()
         assert process.returncode == 0, (label, version, process.returncode, stderr)
         assert not remaining and not stderr, (remaining, stderr)
     finally:
@@ -155,6 +187,7 @@ async def exercise(label, command, cwd, version):
             process.kill()
             await process.wait()
     print(f"{label} {version}: lifecycle, call, duplicate-key rejection, deadline, cancellation and partial EOF passed")
+    return {"server": label, "protocol_version": version, "exit_code": process.returncode, "events": wire.events}
 
 
 async def exercise_frame_limit(label, command, cwd, delimiter):
@@ -162,10 +195,9 @@ async def exercise_frame_limit(label, command, cwd, delimiter):
         *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
+    wire = Wire(process)
     try:
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(b"x" * (MAX_FRAME + 1) + delimiter), TIMEOUT,
-        )
+        stdout, stderr = await wire.finish(b"x" * (MAX_FRAME + 1) + delimiter)
         assert (process.returncode, stderr) == (1, b"probe_invalid_frame\n"), stderr
         assert stdout == b"", stdout
     finally:
@@ -174,6 +206,10 @@ async def exercise_frame_limit(label, command, cwd, delimiter):
             await process.wait()
     ending = "at newline" if delimiter else "at EOF"
     print(f"{label}: rejected an oversized frame {ending} with a bounded diagnostic")
+    return {
+        "server": label, "case": "oversized_frame", "newline": bool(delimiter),
+        "exit_code": process.returncode, "events": wire.events,
+    }
 
 
 async def main():
@@ -182,12 +218,34 @@ async def main():
         ("Elixir", ["elixir", "--erl", "-noinput", "-S", "mix", "run", "--no-compile", "stdio.exs"],
          ROOT / "probes/elixir"),
     )
+    cases = []
     for label, command, cwd in servers:
         for version in (MODERN, LEGACY):
-            await exercise(label, command, cwd, version)
+            cases.append(await exercise(label, command, cwd, version))
         for delimiter in (b"\n", b""):
-            await exercise_frame_limit(label, command, cwd, delimiter)
+            cases.append(await exercise_frame_limit(label, command, cwd, delimiter))
+    return cases
+
+
+def export_transcript(path, cases):
+    report = {
+        "transcript_version": 1,
+        "client": "python-wire-check",
+        "contract_sha256": sha256(PROBE_CONTRACT).hexdigest(),
+        "cases": cases,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        pending = Path(directory) / path.name
+        pending.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf8")
+        pending.replace(path)
+    print(f"Wrote test probe transcripts to {path}.")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--transcript", type=Path, help="Save the verified synthetic exchanges as JSON")
+    args = parser.parse_args()
+    cases = asyncio.run(main())
+    if args.transcript:
+        export_transcript(args.transcript, cases)

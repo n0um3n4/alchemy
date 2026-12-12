@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir test-probe test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir build-probe test-probe probe-transcripts test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -64,11 +64,16 @@ test-rust: ## Run Rust unit and documentation tests
 test-elixir: ## Run ExUnit with warnings as errors
 	cd elixir && mix test --warnings-as-errors
 
-test-probe: ## Exercise the test-only MCP probes after fetching probes/elixir dependencies
+build-probe:
 	cargo build --locked -p alchemy-stdio-probe
 	cd probes/elixir && mix compile --warnings-as-errors
+
+test-probe: build-probe ## Exercise the test-only MCP probes after fetching probes/elixir dependencies
 	$(PYTHON) probes/check_stdio.py
 	cargo test --locked -p alchemy-stdio-probe --test sdk_client -- --include-ignored
+
+probe-transcripts: build-probe ## Save verified synthetic stdio exchanges to dist/
+	$(PYTHON) probes/check_stdio.py --transcript dist/probe-transcripts.json
 
 test-tool-contracts: ## Validate the proposed MCP tool schemas and synthetic examples
 	$(PYTHON) scripts/check_tool_contracts.py
