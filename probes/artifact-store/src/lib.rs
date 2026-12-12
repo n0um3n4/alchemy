@@ -212,6 +212,89 @@ impl ReadLease<'_> {
         if cancelled() {
             return Err(StoreError::Cancelled);
         }
+        self.insert_verdict(&tx, id, run_id, &verdict, elapsed_ms, now)?;
+        if cancelled() {
+            return Err(StoreError::Cancelled);
+        }
+        tx.commit()?;
+        Ok(verdict)
+    }
+
+    /// Check a leased history, then recheck the source and publish the analysis atomically.
+    pub fn publish_paradox_verdict(
+        &self,
+        id: &str,
+        run_id: &str,
+        build_sha256: &str,
+        limits: alchemy_contracts::RegisterLimits,
+        clock: &dyn Fn() -> Result<i64>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<alchemy_contracts::Verdict> {
+        use alchemy_contracts::{RegisterError, SearchCharges};
+
+        if self.kind != SourceKind::History
+            || self.scope.owner != "paradox"
+            || !valid_id(id)
+            || !valid_id(run_id)
+            || build_sha256.len() != 64
+            || !build_sha256
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(StoreError::InvalidArtifact);
+        }
+        let source = self.read(clock()?)?;
+        if cancelled() {
+            return Err(StoreError::Cancelled);
+        }
+        let started = Instant::now();
+        let (verdict, charges) = match alchemy_contracts::check_history_envelope(&source) {
+            Ok((_, verdict)) => (verdict, SearchCharges::default()),
+            Err(_) => {
+                let analysis =
+                    alchemy_contracts::check_register_history_envelope(&source, limits, cancelled)
+                        .map_err(|error| match error {
+                            RegisterError::InvalidHistory => StoreError::Unavailable,
+                            RegisterError::Cancelled => StoreError::Cancelled,
+                        })?;
+                (analysis.verdict, analysis.charges)
+            }
+        };
+        let elapsed_ms =
+            i64::try_from(started.elapsed().as_millis()).map_err(|_| StoreError::Storage)?;
+        if cancelled() {
+            return Err(StoreError::Cancelled);
+        }
+        let tx = Transaction::new_unchecked(&self.store.conn, TransactionBehavior::Immediate)?;
+        let now = clock()?;
+        if self.read(now)? != source {
+            return Err(StoreError::Unavailable);
+        }
+        self.insert_verdict(&tx, id, run_id, &verdict, elapsed_ms, now)?;
+        let scratch_bytes =
+            i64::try_from(charges.scratch_bytes).map_err(|_| StoreError::Storage)?;
+        tx.execute(
+            "INSERT INTO verdict_analyses (workspace, artifact_id, model, build_sha256, expanded_states, scratch_bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![self.scope.workspace, id, verdict.model, build_sha256,
+                    charges.expanded_states, scratch_bytes],
+        )?;
+        if cancelled() {
+            return Err(StoreError::Cancelled);
+        }
+        tx.commit()?;
+        Ok(verdict)
+    }
+
+    fn insert_verdict(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+        run_id: &str,
+        verdict: &alchemy_contracts::Verdict,
+        elapsed_ms: i64,
+        now: i64,
+    ) -> Result<()> {
         let bytes = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "kind": "verdict",
@@ -219,19 +302,15 @@ impl ReadLease<'_> {
             "run_id": run_id,
             "producer": "paradox",
             "input_ids": [self.id],
-            "payload": &verdict,
+            "payload": verdict,
         }))
         .map_err(|_| StoreError::Storage)?;
-        self.insert_derived(&tx, DerivedKind::Verdict, id, &bytes, now)?;
+        self.insert_derived(tx, DerivedKind::Verdict, id, &bytes, now)?;
         tx.execute(
             "INSERT INTO verdict_timings (workspace, artifact_id, elapsed_ms) VALUES (?1, ?2, ?3)",
             params![self.scope.workspace, id, elapsed_ms],
         )?;
-        if cancelled() {
-            return Err(StoreError::Cancelled);
-        }
-        tx.commit()?;
-        Ok(verdict)
+        Ok(())
     }
 
     /// Record a Blackbox report only after checking its claims and current trace lease.
@@ -423,6 +502,16 @@ impl Store {
                 PRIMARY KEY (workspace, artifact_id),
                 FOREIGN KEY (workspace, artifact_id) REFERENCES verdicts (workspace, artifact_id)
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS verdict_analyses (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                model TEXT NOT NULL CHECK (model IN ('reservation_once_v1','register_v1')),
+                build_sha256 TEXT NOT NULL CHECK (length(build_sha256) = 64),
+                expanded_states INTEGER NOT NULL CHECK (expanded_states BETWEEN 0 AND 100000),
+                scratch_bytes INTEGER NOT NULL CHECK (scratch_bytes BETWEEN 0 AND 67108864),
+                PRIMARY KEY (workspace, artifact_id),
+                FOREIGN KEY (workspace, artifact_id) REFERENCES verdicts (workspace, artifact_id)
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS incident_reports (
                 workspace TEXT NOT NULL,
                 artifact_id TEXT NOT NULL,
@@ -503,7 +592,9 @@ impl Store {
     /// synthetic fixtures and never participate in filesystem resolution.
     pub fn publish_history(&mut self, scope: &Scope, bytes: &[u8], now: i64) -> Result<String> {
         self.publish_source(SourceKind::History, scope, bytes, now, |bytes| {
-            alchemy_contracts::check_history_envelope(bytes).map(|(id, _)| id)
+            alchemy_contracts::check_history_envelope(bytes)
+                .map(|(id, _)| id)
+                .or_else(|_| alchemy_contracts::register_history_id(bytes))
         })
     }
 
@@ -644,6 +735,34 @@ impl Store {
         Ok((record.bytes, elapsed_ms))
     }
 
+    /// Read the verdict and its recorded charges while rechecking the source lease.
+    pub fn read_paradox_verdict(
+        &self,
+        scope: &Scope,
+        id: &str,
+        now: i64,
+    ) -> Result<(Vec<u8>, alchemy_contracts::SearchCharges)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let record =
+            self.read_derived_in_snapshot(&tx, DerivedKind::Verdict, scope, id, now, None)?;
+        let (elapsed_ms, expanded_states, scratch_bytes) = tx.query_row(
+            "SELECT timing.elapsed_ms, COALESCE(analysis.expanded_states, 0), COALESCE(analysis.scratch_bytes, 0)
+             FROM verdict_timings timing LEFT JOIN verdict_analyses analysis USING (workspace, artifact_id)
+             WHERE timing.workspace = ?1 AND timing.artifact_id = ?2",
+            params![scope.workspace, id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get(1)?, row.get::<_, u32>(2)?)),
+        ).optional()?.ok_or(StoreError::Unavailable)?;
+        tx.commit()?;
+        Ok((
+            record.bytes,
+            alchemy_contracts::SearchCharges {
+                elapsed_ms: u64::try_from(elapsed_ms).map_err(|_| StoreError::Unavailable)?,
+                expanded_states,
+                scratch_bytes: scratch_bytes as usize,
+            },
+        ))
+    }
+
     /// Resolve the report and its source trace against a single database snapshot.
     pub fn read_incident_report(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
         self.read_derived(DerivedKind::IncidentReport, scope, id, now)
@@ -718,7 +837,7 @@ impl Store {
             Some(generation),
         )?;
         let (artifact_id, source_id) = match kind {
-            DerivedKind::Verdict => alchemy_contracts::check_verdict_envelope(&bytes),
+            DerivedKind::Verdict => alchemy_contracts::check_paradox_verdict_envelope(&bytes),
             DerivedKind::IncidentReport => {
                 alchemy_contracts::check_incident_report_source(&bytes, &source)
             }
@@ -1078,6 +1197,43 @@ mod tests {
 
     const NAIVE: &[u8] = include_bytes!("../../../examples/duplication/art_history.json");
     const FIXED: &[u8] = include_bytes!("../../../examples/duplication/art_history_fixed.json");
+
+    #[test]
+    fn interrupted_analysis_leaves_no_result_or_charges() -> Result<()> {
+        use std::cell::Cell;
+
+        let mut store = Store::open(Path::new(":memory:"), 8192)?;
+        let owner = Scope::new("demo", "ackcident")?;
+        let checker = Scope::new("demo", "paradox")?;
+        let history = store.publish_history(&owner, NAIVE, 0)?;
+        store.grant_read(&owner, &checker, &history, 1, 100)?;
+        let lease = store.lease_history(&checker, &history, 2)?;
+        let build = "0".repeat(64);
+        let polls = Cell::new(0);
+        let cancelled = || {
+            polls.set(polls.get() + 1);
+            polls.get() == 3
+        };
+        assert!(matches!(
+            lease.publish_paradox_verdict(
+                "interrupted",
+                "run",
+                &build,
+                Default::default(),
+                &|| Ok(3),
+                &cancelled,
+            ),
+            Err(StoreError::Cancelled)
+        ));
+        let count: u32 = store.conn.query_row(
+            "SELECT (SELECT count(*) FROM verdicts) + (SELECT count(*) FROM verdict_timings)
+                  + (SELECT count(*) FROM verdict_analyses)",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 0);
+        Ok(())
+    }
 
     #[test]
     fn verdicts_match_the_fixture_and_are_unavailable_after_source_revocation() -> Result<()> {

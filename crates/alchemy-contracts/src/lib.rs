@@ -25,7 +25,7 @@ pub use register_search::{
     RegisterAnalysis, RegisterError, RegisterLimits, SearchCharges, check_register_history_envelope,
 };
 pub use trace::{check_failure_trace_envelope, failure_trace_id};
-pub use verdict::check_verdict_envelope;
+pub use verdict::{check_paradox_verdict_envelope, check_verdict_envelope};
 
 const MODEL: &str = "reservation_once_v1";
 const MAX_BYTES: usize = 1_048_576;
