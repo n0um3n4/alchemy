@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use alchemy_contracts::tool_failure::FailureCode;
+use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser};
 
 use crate::branching::{self, Function};
@@ -23,6 +24,7 @@ impl LanguageKind {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Reference {
     pub from: String,
     pub to: Option<String>,
@@ -30,9 +32,10 @@ pub struct Reference {
     pub source_id: String,
     pub line: usize,
     pub end_line: usize,
-    pub reason: &'static str,
+    pub reason: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Parsed {
     pub module: String,
     pub references: Vec<Reference>,
@@ -335,7 +338,7 @@ fn reference(
     node: Node<'_>,
     to: Option<String>,
     kind: &str,
-    reason: &'static str,
+    reason: &str,
 ) -> Reference {
     Reference {
         from: from.into(),
@@ -344,6 +347,6 @@ fn reference(
         source_id: source.into(),
         line: node.start_position().row + 1,
         end_line: node.end_position().row + 1,
-        reason,
+        reason: reason.into(),
     }
 }

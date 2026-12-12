@@ -5,8 +5,9 @@ use std::{
     path::Path,
 };
 
-use crate::{branching::Function, digest, graph::Edge, parser};
+use crate::{branching::Function, digest, graph::Edge, parser, store::MAX_RECORD_BYTES};
 use alchemy_contracts::tool_failure::FailureCode;
+use alchemy_mcp::valid_id;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, open, openat, statat};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ const MAX_FILE: usize = 64 * 1024;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "target", "_build", "deps", "vendor"];
 pub const EXTRACTOR_REVISION: &str = "entropy_static_v2";
+pub const DEFAULT_MAPPING: &str = "default_v1";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Source {
@@ -34,12 +36,16 @@ pub struct Snapshot {
     pub index_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extractor_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping_revision: Option<String>,
     pub sources: BTreeMap<String, Source>,
     pub edges: Vec<Edge>,
     #[serde(default)]
     pub functions: BTreeMap<String, Function>,
     pub unresolved: Vec<Unresolved>,
     pub exclusions: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    parsed_sources: BTreeMap<String, parser::Parsed>,
 }
 
 impl Snapshot {
@@ -50,9 +56,25 @@ impl Snapshot {
             "partial"
         }
     }
+
+    pub fn clear_cache(&mut self) {
+        self.parsed_sources.clear();
+    }
 }
 
-pub fn read(root: &Path, id: &str) -> Result<Snapshot, FailureCode> {
+pub fn read(
+    root: &Path,
+    id: &str,
+    mapping: &str,
+    previous: Option<&Snapshot>,
+) -> Result<(Snapshot, usize), FailureCode> {
+    if !valid_id(mapping) {
+        return Err(FailureCode::InvalidInput);
+    }
+    let previous = previous.filter(|snapshot| {
+        snapshot.extractor_revision.as_deref() == Some(EXTRACTOR_REVISION)
+            && snapshot.mapping_revision.as_deref() == Some(mapping)
+    });
     let root = open(
         root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -62,14 +84,17 @@ pub fn read(root: &Path, id: &str) -> Result<Snapshot, FailureCode> {
     let mut directories = vec![(String::new(), root, 0)];
     let mut objects = 0;
     let mut bytes_read = 0;
+    let mut reused = 0;
     let mut snapshot = Snapshot {
         index_id: id.into(),
         extractor_revision: Some(EXTRACTOR_REVISION.into()),
+        mapping_revision: Some(mapping.into()),
         sources: BTreeMap::new(),
         edges: Vec::new(),
         functions: BTreeMap::new(),
         unresolved: Vec::new(),
         exclusions: BTreeMap::new(),
+        parsed_sources: BTreeMap::new(),
     };
     let mut references = Vec::new();
     while let Some((prefix, directory, depth)) = directories.pop() {
@@ -154,16 +179,31 @@ pub fn read(root: &Path, id: &str) -> Result<Snapshot, FailureCode> {
                         continue;
                     };
                     let signature = digest(&bytes);
-                    if let Some(parsed) = parser::parse(language, &relative, text, &signature)? {
+                    let cached = previous.and_then(|snapshot| {
+                        let prior = snapshot.sources.get(&relative)?;
+                        if prior.signature == signature {
+                            snapshot.parsed_sources.get(&relative)
+                        } else {
+                            None
+                        }
+                    });
+                    let parsed = if let Some(cached) = cached {
+                        reused += 1;
+                        Some(cached.clone())
+                    } else {
+                        parser::parse(language, &relative, text, &signature)?
+                    };
+                    if let Some(parsed) = parsed {
                         snapshot.sources.insert(
-                            relative,
+                            relative.clone(),
                             Source {
                                 signature,
-                                module: parsed.module,
+                                module: parsed.module.clone(),
                             },
                         );
-                        snapshot.functions.extend(parsed.functions);
-                        references.extend(parsed.references);
+                        snapshot.functions.extend(parsed.functions.clone());
+                        references.extend(parsed.references.iter().cloned());
+                        snapshot.parsed_sources.insert(relative, parsed);
                     } else {
                         skip(&mut snapshot, "syntax");
                     }
@@ -194,13 +234,20 @@ pub fn read(root: &Path, id: &str) -> Result<Snapshot, FailureCode> {
             snapshot.unresolved.push(Unresolved {
                 source_id: reference.source_id,
                 line: reference.line,
-                reason: reference.reason.into(),
+                reason: reference.reason,
             });
         }
     }
     snapshot.edges.sort();
     snapshot.unresolved.sort();
-    Ok(snapshot)
+    if serde_json::to_vec(&snapshot)
+        .map_err(|_| FailureCode::Internal)?
+        .len()
+        > MAX_RECORD_BYTES
+    {
+        snapshot.clear_cache();
+    }
+    Ok((snapshot, reused))
 }
 
 fn skip(snapshot: &mut Snapshot, reason: &str) {

@@ -252,11 +252,24 @@ async fn run() -> Result<ExitCode, FailureCode> {
             )?;
             return Ok(serve_stdio(handler, "entropy").await);
         }
-        (Some("snapshot"), [id, source]) => {
+        (Some("snapshot"), [id, source, mapping @ ..]) if mapping.len() <= 1 => {
             let id = id.to_str().ok_or(FailureCode::InvalidInput)?;
-            let snapshot = snapshot::read(Path::new(source), id)?;
+            let mapping = snapshot_mapping(mapping)?;
+            let (snapshot, _) = snapshot::read(Path::new(source), id, mapping, None)?;
             store.put(Kind::Snapshot, id, &snapshot)?;
             index(&store, id)?
+        }
+        (Some("update-snapshot"), [id, source, previous, mapping @ ..]) if mapping.len() <= 1 => {
+            let id = id.to_str().ok_or(FailureCode::InvalidInput)?;
+            let previous = store.get(
+                Kind::Snapshot,
+                previous.to_str().ok_or(FailureCode::InvalidInput)?,
+            )?;
+            let mapping = snapshot_mapping(mapping)?;
+            let (snapshot, reused) =
+                snapshot::read(Path::new(source), id, mapping, Some(&previous))?;
+            store.put(Kind::Snapshot, id, &snapshot)?;
+            json!({"index_id": id, "reused_files": reused})
         }
         (Some("history"), [id, source]) => {
             let id = id.to_str().ok_or(FailureCode::InvalidInput)?;
@@ -271,7 +284,7 @@ async fn run() -> Result<ExitCode, FailureCode> {
             head.to_str().ok_or(FailureCode::InvalidInput)?,
         )?,
         (Some("inspect" | "cycles"), [id]) => {
-            let snapshot: Snapshot = store.get(
+            let mut snapshot: Snapshot = store.get(
                 Kind::Snapshot,
                 id.to_str().ok_or(FailureCode::InvalidInput)?,
             )?;
@@ -283,6 +296,7 @@ async fn run() -> Result<ExitCode, FailureCode> {
                     .collect();
                 json!({"cycles": graph::cycles(&nodes, &snapshot.edges)})
             } else {
+                snapshot.clear_cache();
                 json!(snapshot)
             }
         }
@@ -296,6 +310,13 @@ async fn run() -> Result<ExitCode, FailureCode> {
     serde_json::to_writer(io::stdout().lock(), &value).map_err(|_| FailureCode::Internal)?;
     println!();
     Ok(ExitCode::SUCCESS)
+}
+
+fn snapshot_mapping(args: &[std::ffi::OsString]) -> Result<&str, FailureCode> {
+    match args.first() {
+        Some(mapping) => mapping.to_str().ok_or(FailureCode::InvalidInput),
+        None => Ok(snapshot::DEFAULT_MAPPING),
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]

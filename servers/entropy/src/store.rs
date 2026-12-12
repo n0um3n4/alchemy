@@ -6,13 +6,14 @@ use std::{
 };
 
 use alchemy_contracts::tool_failure::FailureCode;
-use alchemy_mcp::{opaque_id, private_directory, valid_id};
-use rustix::fs::{Mode, OFlags, open};
+use alchemy_mcp::{private_directory, valid_id};
+use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+use rustix::io::Errno;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::digest;
 
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
 
 pub struct Store {
     directory: PathBuf,
@@ -57,11 +58,29 @@ impl Store {
     pub fn put(&self, kind: Kind, id: &str, value: &impl Serialize) -> Result<(), FailureCode> {
         let final_name = self.name(kind, id)?;
         let bytes = serde_json::to_vec(value).map_err(|_| FailureCode::Internal)?;
-        if bytes.len() > MAX_BYTES {
+        if bytes.len() > MAX_RECORD_BYTES {
             return Err(FailureCode::Busy);
         }
         let digest = digest(&bytes);
-        let staged = self.directory.join(format!(".stage-{}", opaque_id()?));
+        let lock = open(
+            self.directory.join(".publish.lock"),
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|_| FailureCode::Internal)?;
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
+            if error == Errno::WOULDBLOCK {
+                FailureCode::Busy
+            } else {
+                FailureCode::Internal
+            }
+        })?;
+        let staged = self.directory.join(".publishing");
+        match fs::remove_file(&staged) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(FailureCode::Internal),
+        }
         let mut output = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -99,7 +118,7 @@ impl Store {
             return Err(FailureCode::UnavailableReference);
         }
         source
-            .take(MAX_BYTES as u64 + 66)
+            .take(MAX_RECORD_BYTES as u64 + 66)
             .read_to_end(&mut file)
             .map_err(|_| FailureCode::UnavailableReference)?;
         let boundary = file
@@ -107,7 +126,7 @@ impl Store {
             .position(|byte| *byte == b'\n')
             .ok_or(FailureCode::UnavailableReference)?;
         let payload = &file[boundary + 1..];
-        if payload.len() > MAX_BYTES || &file[..boundary] != digest(payload).as_bytes() {
+        if payload.len() > MAX_RECORD_BYTES || &file[..boundary] != digest(payload).as_bytes() {
             return Err(FailureCode::UnavailableReference);
         }
         serde_json::from_slice(payload).map_err(|_| FailureCode::UnavailableReference)

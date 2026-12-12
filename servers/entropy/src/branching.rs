@@ -8,7 +8,7 @@ use crate::{
     parser::{LanguageKind, bytes, call_name, child, valid_module, walk},
 };
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Function {
     pub name: String,
     pub branches: Option<u32>,
