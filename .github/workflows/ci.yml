@@ -88,6 +88,27 @@ jobs:
       - run: make test-synapse
       - run: make test-synapse-leases
       - run: make test-synapse-effects
+      - name: Verify the pinned Synapse CPU model on a disposable runner
+        run: |
+          model_dir=$(mktemp -d "$RUNNER_TEMP/alchemy-model.XXXXXXXX")
+          trap 'rm -rf "$model_dir"' EXIT
+          curl --fail --location --retry 2 --max-time 180 \
+            https://github.com/ggml-org/llama.cpp/releases/download/b6795/llama-b6795-bin-ubuntu-x64.zip \
+            --output "$model_dir/llama.zip"
+          curl --fail --location --retry 2 --max-time 180 \
+            https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf \
+            --output "$model_dir/model.gguf"
+          (
+            cd "$model_dir"
+            sha256sum --check <<'CHECKSUMS'
+          41596f563c342395122b3a2619a8a701ab11750a262c5ab62718cbf63b117115  llama.zip
+          2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d  model.gguf
+          CHECKSUMS
+            unzip -q llama.zip
+          )
+          sudo -n unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- /usr/bin/env PATH="$PATH" \
+            make test-synapse-model SYN_LLAMA="$model_dir/build/bin/llama-cli" SYN_MODEL="$model_dir/model.gguf"
+          cat dist/syn-2-local-model.json
       - name: Verify independent prototype installations
         run: |
           make test-m2 M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""

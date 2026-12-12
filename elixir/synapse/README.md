@@ -39,8 +39,8 @@ Run `make test-synapse` as an ordinary user with the PostgreSQL server tools on
 run under concurrent retries and captures both MCP revisions in
 `dist/syn-1-wire.json`. The tests verify reverse completion and 500 generated
 cancellation schedules. The prototype uses one worker and a static memory
-budget for deterministic models. Lease recovery, OS memory enforcement and
-real inference belong to the [later Synapse stages](../../docs/servers/synapse/ROADMAP.md).
+budget for deterministic models. The beta options below add lease recovery
+and an isolated local model.
 
 The schema is additive to the rest of the suite and belongs in an isolated
 prototype database. To roll back, stop the escript and retain the database for
@@ -65,3 +65,16 @@ Apply `priv/effects.sql` to an existing disposable beta database before starting
 Read an owned run with `synapse diagnostics SOCKET WORKSPACE ACTOR RUN_ID INPUT_ID...`. The export includes at most 128 chronological events, counts by event type, and a truncation flag. Claim delay uses database timestamps. Each child can record slot or model-memory pressure before starting. Dispatch records include the durable attempt number and deadline, plus the model digest when a reservation selected a model.
 
 Diagnostics use the same scope and input authorization as the run. Model exceptions are reduced to a bounded failure and successful child output retains only the typed role and integer value. Apply `priv/diagnostics.sql` to an existing disposable lab as the database owner. The additive fields can stay in place when draining workers and rolling back the executable. `make test-synapse` verifies memory waits and scans logs and exported values for a synthetic marker.
+
+## Pinned CPU inference
+
+On Linux x86-64, download the CPU archive from [llama.cpp b6795](https://github.com/ggml-org/llama.cpp/releases/tag/b6795) and extract it into an operator-owned directory. The `llama-b6795-bin-ubuntu-x64.zip` archive has SHA-256 `41596f563c342395122b3a2619a8a701ab11750a262c5ab62718cbf63b117115`. Use the [pinned SmolLM2-135M-Instruct Q4_K_M weights](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/tree/09816acd5d99df7be770d85ea30822623dab342c) with SHA-256 `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`. The upstream [model card](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct) lists Apache-2.0. Keep model and engine files outside the checked-in source.
+
+```sh
+synapse stdio "$socket" demo actor --local-model "$launcher" "$llama" "$weights" inventory_baseline inventory_corrected
+make test-synapse-model SYN_LLAMA="$llama" SYN_MODEL="$weights"
+```
+
+Provide absolute paths for the installed `priv/local_model.py` launcher, the archive's `build/bin/llama-cli`, and the verified model file. The launcher checks the executable, packaged libraries, and weights before use. This flag grants the `inventory_local_count` profile to that process. Its count step runs the model against one of two registered synthetic inputs. Its other step is deterministic. Worker and queue-only frontend processes require the same explicit grant.
+
+Run one local model worker per host with Python 3.11+, at least 1 GiB available to Synapse, and a disposable network namespace with loopback down. The launcher creates a namespace with `unshare` when the enclosing process still has networking. It uses two CPU threads, a 256-token context, a four-second process deadline, and a 768 MiB address space limit. The model supervisor holds its slot until the launcher reaps the native process. Closing it on worker loss cancels the inference. The adapter reports time to first generated output, peak RSS and cancellation time in the disposable verification report at `dist/syn-2-local-model.json`. Drain and restart without the flag to revoke new local inference.

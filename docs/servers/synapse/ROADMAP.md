@@ -34,8 +34,9 @@ M3 adds two more nodes and realistic failure conditions. Publish a repeatable se
 - [x] **SYN-2.3** As a developer, I can identify why a job is waiting without reading its prompt.
   - Check trace events for queue delay, memory pressure, model choice, attempt number and deadline. Scan logs, metrics, errors and exported artifacts for synthetic secret markers. Require zero matches.
   - `make test-synapse` holds the single model reservation, verifies both queued children and exports a redacted timeline to `dist/syn-2-diagnostics.json`. Synthetic model fields and exceptions leave zero marker matches.
-- [ ] **SYN-2.4** As a maintainer, I can validate a real local inference adapter.
+- [x] **SYN-2.4** As a maintainer, I can validate a real local inference adapter.
   - Run a pinned, redistributable local model on an isolated runner. Publish its digest, context size, peak resident memory, time to first token and cancellation latency. Include a forced process exit with memory reclamation.
+  - `make test-synapse-model` measures the pinned CPU child and exercises typed workflow results on both MCP revisions. It verifies cancellation, forced exit and parent loss with process exit evidence, then launches a replacement. The report is `dist/syn-2-local-model.json`.
 
 ## SYN-3 Release candidate under sustained load
 

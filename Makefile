@@ -165,6 +165,10 @@ test-synapse-leases: build-synapse ## Recover workers killed around durable sche
 test-synapse-effects: build-synapse ## Probe before- and after-effect timeouts in the isolated destination
 	$(PYTHON) scripts/test_synapse_effects.py
 
+.PHONY: test-synapse-model
+test-synapse-model: build-synapse ## Verify the pinned model, cancellation, and native-process reclamation
+	$(PYTHON) scripts/test_synapse_model.py "$(SYN_LLAMA)" "$(SYN_MODEL)"
+
 test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent prototype installations
 	cargo build --locked --release -p ackcident -p paradox -p entropy
 	@for product in ackcident paradox blackbox entropy synapse; do \
