@@ -147,6 +147,10 @@ build-synapse:
 test-synapse: build-synapse ## Exercise Synapse admission, workflow scheduling and cancellation
 	$(PYTHON) scripts/test_synapse.py --output dist/syn-1-wire.json
 
+.PHONY: test-synapse-leases
+test-synapse-leases: build-synapse ## Recover workers killed around durable scheduling boundaries
+	$(PYTHON) scripts/test_synapse_leases.py
+
 test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent prototype installations
 	cargo build --locked --release -p ackcident -p paradox -p entropy
 	@for product in ackcident paradox blackbox entropy synapse; do \

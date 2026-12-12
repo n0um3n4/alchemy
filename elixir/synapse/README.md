@@ -45,3 +45,11 @@ real inference belong to the [later Synapse stages](../../docs/servers/synapse/R
 The schema is additive to the rest of the suite and belongs in an isolated
 prototype database. To roll back, stop the escript and retain the database for
 evidence.
+
+## Separate scheduler and worker processes
+
+Use `synapse stdio-queue SOCKET WORKSPACE ACTOR INPUT_ID...` for a frontend that submits and polls durable runs. Start workers with `synapse worker SOCKET WORKSPACE ACTOR INPUT_ID...`. Each worker process owns one workflow at a time and reserves its local model slots before starting children. PostgreSQL grants the workflow lease for 15 seconds and the owner renews it every five seconds. A replacement keeps completed steps and retries unfinished steps within their attempt limits. A lease generation fences late results and renewals.
+
+The three-process beta test uses one private, socket-only PostgreSQL instance on a single host. Run `make test-synapse-leases` to stop the original worker before dispatch, during execution and after completion. The report in `dist/syn-2-leases.json` includes the durable states, lease generations and observed recovery times. `make test-synapse` also verifies stale result rejection while the replacement worker owns the lease.
+
+For an existing lab, drain the older processes and apply `priv/leases.sql` as the database owner before starting the beta. Fresh lab installs include the columns in `priv/submissions.sql`. Preserve the database when rolling back, stop the beta workers, and drain their leases before restarting the earlier compatible executable.

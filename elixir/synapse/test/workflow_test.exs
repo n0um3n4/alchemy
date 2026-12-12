@@ -72,7 +72,10 @@ defmodule Alchemy.Synapse.WorkflowTest do
     Runtime.interrupt(runtime, id)
     for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, 5_000)
     assert ProfileBudgetTest.wait_until_released(ctx.budget)
-    assert {:error, :inactive} = Ledger.start_step(ctx.conn, id, 3)
+
+    assert {:error, :inactive} =
+             Ledger.start_step(ctx.conn, %{id: id, owner: "closed", generation: 1}, 3)
+
     assert terminal_events(ctx.conn, id) == ["cancelled"]
   end
 
@@ -149,7 +152,7 @@ defmodule Alchemy.Synapse.WorkflowTest do
         assert {state, accepted} in [{"cancelled", true}, {"succeeded", false}]
         assert terminal_events(ctx.conn, run.id) == [state]
         assert ProfileBudgetTest.wait_until_released(ctx.budget)
-        assert {:error, :inactive} = Ledger.start_step(ctx.conn, run.id, 3)
+        assert {:error, :inactive} = Ledger.start_step(ctx.conn, run, 3)
         state
       end)
 
@@ -182,6 +185,38 @@ defmodule Alchemy.Synapse.WorkflowTest do
     assert_receive {:model_ready, :count, left}, 4_000
     assert_receive {:model_ready, :discrepancy, right}, 4_000
     {left, right}
+  end
+
+  test "a replaced lease cannot finish a step under the current generation", %{conn: conn} do
+    original = admit_and_claim(conn, "lease_generation")
+    assert :ok = Ledger.start_step(conn, original, 0)
+    assert :ok = Ledger.expand(conn, original)
+    assert :ok = Ledger.start_step(conn, original, 2)
+    assert :ok = Ledger.complete_child(conn, original, 2, %{role: "discrepancy", value: 1})
+    assert :ok = Ledger.start_step(conn, original, 1)
+
+    Postgrex.query!(
+      conn,
+      "UPDATE synapse_runs SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE run_id = $1",
+      [original.id]
+    )
+
+    assert {:ok, current} = Ledger.claim(conn, @scope, [@input])
+    assert current.id == original.id and current.generation == original.generation + 1
+    assert :ok = Ledger.start_step(conn, current, 1)
+
+    assert {:error, :inactive} =
+             Ledger.complete_child(conn, original, 1, %{role: "count", value: 99})
+
+    assert {:error, :inactive} = Ledger.renew(conn, original)
+    assert :ok = Ledger.complete_child(conn, current, 1, %{role: "count", value: 2})
+    assert :ok = Ledger.start_step(conn, current, 3)
+    assert :ok = Ledger.publish(conn, current)
+    assert terminal_events(conn, current.id) == ["succeeded"]
+    assert finished_steps(conn, current.id, "completed") == [0, 2, 1, 3]
+
+    assert {:ok, %{"result" => [%{"value" => 2}, %{"value" => 1}]}} =
+             Ledger.result(conn, @scope, current.id, &authorize/2)
   end
 
   defp admit_and_claim(conn, key) do
