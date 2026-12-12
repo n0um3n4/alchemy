@@ -1,0 +1,33 @@
+{
+  "ackcident_list_scenarios": [{}],
+  "ackcident_run": [
+    {"scenario": "worker_crash_after_commit", "variant": "naive", "seed": 0, "request_key": "demo_1"},
+    {"scenario": "worker_crash_after_commit", "variant": "idempotent", "seed": 4294967295,
+     "request_key": "demo_2", "backend": "rabbitmq"}
+  ],
+  "ackcident_status": [{"run_id": "run_1"}],
+  "ackcident_replay": [{"run_id": "run_1", "variant": "idempotent", "request_key": "demo_2"}],
+  "ackcident_cancel": [{"run_id": "run_1"}],
+  "ackcident_minimize": [{"run_id": "run_1", "request_key": "reduce_1"}],
+  "ackcident_export_regression": [{"run_id": "run_1"}],
+  "paradox_check": [{"history_id": "art_history"}],
+  "paradox_explain": [{"verdict_id": "art_verdict"}],
+  "blackbox_investigate": [{"source_id": "art_source"}],
+  "blackbox_timeline": [{"report_id": "art_report"}, {"report_id": "art_report", "cursor": "page-2"}],
+  "blackbox_evidence": [
+    {"report_id": "art_report", "source_id": "art_source", "seq": 1},
+    {"report_id": "art_report", "source_id": "art_source", "seq": 9007199254740991}
+  ],
+  "blackbox_compare": [{"left_report_id": "art_report", "right_report_id": "art_report_fixed"}],
+  "entropy_index": [{"snapshot_id": "fixture-head"}],
+  "entropy_impact": [{"diff_id": "diff-1"}],
+  "entropy_explain": [
+    {"report_id": "art_impact", "module": "Inventory.Worker"},
+    {"report_id": "art_impact", "module": "inventory::worker"}
+  ],
+  "entropy_drift": [{"diff_id": "diff-1", "policy_id": "layers_v1"}],
+  "entropy_coupling": [{"history_id": "history_1", "module": "Inventory.Store"}],
+  "synapse_submit": [{"profile": "investigate_failure", "input_id": "art_source", "request_key": "req_demo_1"}],
+  "synapse_status": [{"run_id": "run_syn_1"}, {"run_id": "run_syn_1", "cursor": "page-2"}],
+  "synapse_cancel": [{"run_id": "run_syn_1"}]
+}
