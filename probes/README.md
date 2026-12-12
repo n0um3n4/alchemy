@@ -25,9 +25,15 @@ Both probes reject duplicate JSON object keys before SDK validation and close th
 
 Both probes discard a final unframed fragment of up to 1 MiB and exit cleanly on EOF. The harness sends a complete synthetic call without its newline after a valid session and checks for a quiet exit. It also checks oversized input with and without a trailing newline. [MCP 2025-11-25 stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio) · [MCP 2026-07-28 stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) · [OTP line-mode port](https://www.erlang.org/docs/27/apps/erts/erlang.html#open_port/2)
 
-Run `make probe-transcripts` to save the Python client's verified exchanges to `dist/probe-transcripts.json`. The report includes the probe, reservation, input and result contract digests, input chunks, output lines, stderr diagnostics, EOF and exit codes. Large chunks and discarded replies are recorded by byte count and SHA-256 digest. The reservation cases also record the committed effect and request counts. The capture uses the test-only synthetic inputs from the harness.
+Run `make probe-transcripts` to save the Python client's verified exchanges to `dist/probe-transcripts.json`. The report includes contract and example digests, input chunks, output lines, stderr diagnostics, EOF and exit codes. Large chunks and discarded replies are recorded by byte count and SHA-256 digest. The reservation cases also record the committed effect and request counts. The capture uses the test-only synthetic inputs from the harness.
 
 M1.1 remains open for shared transport review. The [first sprint](../docs/engineering/first-sprint.md) requires M0 completion before merging M1 implementation.
+
+## M1.3 product contract fixtures
+
+Launch either test probe with `--tool-fixtures ROW` to advertise the 21 draft tool names and their input and output schemas. The zero-based row selects a checked-in synthetic result for each tool. A tool with fewer results uses its first example in that process. Calls match the named synthetic argument examples and return the selected content in memory. [Argument examples](../contracts/v1/tool-input-examples.json) · [Result examples](../contracts/v1/tool-result-examples.json)
+
+`make test-probe` runs every row against both SDKs on both MCP revisions. It checks discovery, all 28 argument examples and all 43 successful result examples. Each tool also receives one request carrying a marked extra argument. The test checks the response and matching redacted stderr diagnostic. [Tool compatibility](../docs/engineering/tool-compatibility.md)
 
 ## M1.4 reservation replay
 

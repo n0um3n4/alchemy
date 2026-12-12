@@ -102,6 +102,8 @@ def check_product_inputs(root):
         if name not in validators:
             raise ValueError(f"{path.relative_to(root)}: unknown tool {name}")
         expect(validators[name], arguments, True, f"{path.relative_to(root)} {name}")
+        if arguments not in examples[name]:
+            raise ValueError(f"{path.relative_to(root)}: {name} call missing from the wire corpus")
     return len(schemas), valid_count + len(calls), invalid_count
 
 

@@ -18,4 +18,4 @@ Every vector records the SHA-256 digest of the exact bytes, its expected outcome
 
 An unexpected outcome or a malformed response marks the comparison as failed. When the matrix completes, the runner publishes the report as a single file and returns nonzero if any vector disagrees with its expectation. The report contains outcome labels and digests derived from the synthetic corpus. [Synthetic fixture inventory](../../examples/duplication/README.md)
 
-The report covers the duplication profile's seven artifact envelopes and Paradox's reservation payload. M1.3 still requires owner review and product tool wire validation. [MCP tool compatibility](tool-compatibility.md) · [Roadmap](../../ROADMAP.md)
+The report covers the duplication profile's seven artifact envelopes and Paradox's reservation payload. The stdio suite separately verifies the draft tool contracts with fixed examples. M1.3 still requires owner review. [MCP tool compatibility](tool-compatibility.md) · [Roadmap](../../ROADMAP.md)

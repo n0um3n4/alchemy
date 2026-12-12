@@ -20,6 +20,8 @@ INPUT_CONTRACT = (ROOT / "contracts/v1/tool-inputs.json").read_bytes()
 INPUTS = json.loads(INPUT_CONTRACT)
 RESULT_CONTRACT = (ROOT / "contracts/v1/tool-results.json").read_bytes()
 RESULTS = json.loads(RESULT_CONTRACT)
+INPUT_EXAMPLES = (ROOT / "contracts/v1/tool-input-examples.json").read_bytes()
+RESULT_EXAMPLES = (ROOT / "contracts/v1/tool-result-examples.json").read_bytes()
 ERROR_DEFS = {"id": INPUTS["$defs"]["id"]}
 ERROR_VALIDATOR = Draft202012Validator({**RESULTS["error"], "$defs": ERROR_DEFS})
 
@@ -36,10 +38,24 @@ def advertised_tool(contract):
 
 PROBE_TOOL = advertised_tool(PROBE_CONTRACT)
 RESERVATION_TOOL = advertised_tool(RESERVATION_CONTRACT)
+PRODUCT_TOOLS = {
+    name: {
+        "name": name,
+        "inputSchema": {**schema, "$defs": INPUTS["$defs"]},
+        "outputSchema": {
+            "type": "object",
+            "$defs": {**INPUTS["$defs"], **RESULTS["$defs"]},
+            "oneOf": [RESULTS["tools"][name], RESULTS["error"]],
+        },
+    }
+    for name, schema in INPUTS["tools"].items()
+}
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 PROTOCOL = "io.modelcontextprotocol/protocolVersion"
 CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
+CLIENT = {"name": "alchemy-wire-check", "version": "1"}
 TIMEOUT = 10
 MAX_FRAME = 1024 * 1024
 INLINE_BYTES = 4096
@@ -161,6 +177,7 @@ async def start_probe(command, cwd):
     process = await asyncio.create_subprocess_exec(
         *command, cwd=cwd, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        limit=MAX_FRAME + 1,
     )
     try:
         yield Wire(process)
@@ -170,33 +187,35 @@ async def start_probe(command, cwd):
             await process.wait()
 
 
-async def initialize_tool(wire, version, tool):
+async def initialize_tools(wire, version, expected):
     if version == MODERN:
-        meta = {"_meta": {PROTOCOL: MODERN, CAPABILITIES: {}}}
+        meta = {"_meta": {PROTOCOL: MODERN, CLIENT_INFO: CLIENT, CAPABILITIES: {}}}
         discovery = await wire.request(1, "server/discover", meta)
         assert MODERN in discovery["result"]["supportedVersions"], discovery
-        unsupported = {"_meta": {PROTOCOL: "2099-01-01", CAPABILITIES: {}}}
+        unsupported = {"_meta": {**meta["_meta"], PROTOCOL: "2099-01-01"}}
         assert "error" in await wire.request(2, "tools/list", unsupported)
     else:
         meta = {}
         initialization = await wire.request(1, "initialize", {
             "protocolVersion": LEGACY, "capabilities": {},
-            "clientInfo": {"name": "alchemy-wire-check", "version": "1"},
+            "clientInfo": CLIENT,
         })
         assert initialization["result"]["protocolVersion"] == LEGACY, initialization
         await wire.send({"method": "notifications/initialized"})
 
     listing = await wire.request(3, "tools/list", meta)
     tools = listing["result"]["tools"]
-    assert len(tools) == 1, listing
-    advertised = {key: tools[0].get(key) for key in tool}
-    assert advertised == tool, listing
+    assert [tool["name"] for tool in tools] == sorted(expected), [tool["name"] for tool in tools]
+    assert "nextCursor" not in listing["result"]
+    for tool in tools:
+        declared = expected[tool["name"]]
+        assert {key: tool.get(key) for key in declared} == declared, tool["name"]
     return meta
 
 
 async def exercise(label, command, cwd, version):
     async with start_probe(command, cwd) as wire:
-        meta = await initialize_tool(wire, version, PROBE_TOOL)
+        meta = await initialize_tools(wire, version, {PROBE_TOOL["name"]: PROBE_TOOL})
 
         call = {**meta, "name": PROBE_TOOL["name"], "arguments": {"id": "test_order-1"}}
         Draft202012Validator(PROBE_TOOL["inputSchema"]).validate(call["arguments"])
@@ -280,7 +299,7 @@ async def exercise_reservation_recovery(command, version):
         Draft202012Validator(RESERVATION_TOOL["inputSchema"]).validate(arguments)
 
         async with start_probe(command, cwd) as first:
-            meta = await initialize_tool(first, version, RESERVATION_TOOL)
+            meta = await initialize_tools(first, version, {tool: RESERVATION_TOOL})
             await first.send({"id": 4, "method": "tools/call", "params": {
                 **meta, "name": tool, "arguments": arguments,
             }})
@@ -294,7 +313,7 @@ async def exercise_reservation_recovery(command, version):
         assert committed["units"] == 2, committed
 
         async with start_probe(command, cwd) as retry:
-            meta = await initialize_tool(retry, version, RESERVATION_TOOL)
+            meta = await initialize_tools(retry, version, {tool: RESERVATION_TOOL})
             replay = {**meta, "name": tool, "arguments": {
                 "order_id": arguments["order_id"], "units": 2.0, "request_key": arguments["request_key"],
             }}
@@ -337,6 +356,56 @@ async def exercise_reservation_recovery(command, version):
     }
 
 
+async def exercise_tool_fixtures(label, command, cwd, version):
+    inputs = json.loads(INPUT_EXAMPLES)
+    results = json.loads(RESULT_EXAMPLES)["tools"]
+    cases = []
+    for row in range(max(map(len, results.values()))):
+        async with start_probe([*command, "--tool-fixtures", str(row)], cwd) as wire:
+            meta = await initialize_tools(wire, version, PRODUCT_TOOLS)
+            next_id = 4
+            for name, examples in sorted(results.items()):
+                if row >= len(examples):
+                    continue
+                expected = examples[row]
+                schema = PRODUCT_TOOLS[name]
+                # The first profile exercises every argument example. Later
+                # profiles replay each additional result using a named argument.
+                arguments_to_check = inputs[name] if row == 0 else inputs[name][:1]
+                for arguments in arguments_to_check:
+                    Draft202012Validator(schema["inputSchema"]).validate(arguments)
+                    response = await wire.request(next_id, "tools/call", {
+                        **meta, "name": name, "arguments": arguments,
+                    })
+                    next_id += 1
+                    result = response["result"]
+                    assert result["isError"] is False, (name, row, version)
+                    assert result["structuredContent"] == expected, (name, row, version)
+                    text = result["content"][0]["text"]
+                    assert json.loads(text) == expected, (name, row, version)
+                    size_limit = (8 if name == "ackcident_export_regression" else 16) * 1024
+                    assert len(text.encode("utf8")) <= size_limit, (name, row, version)
+                    Draft202012Validator(schema["outputSchema"]).validate(result["structuredContent"])
+
+                if row == 0:
+                    marker = "synthetic_catalog_rejected_field"
+                    response = await wire.request(next_id, "tools/call", {
+                        **meta, "name": name, "arguments": {**inputs[name][0], "unexpected": marker},
+                    })
+                    next_id += 1
+                    assert marker not in json.dumps(response), (name, version)
+                    await check_tool_failure(wire, response, "invalid_input", "correct_request")
+
+            assert await wire.finish() == (b"", b"")
+            assert wire.process.returncode == 0
+            cases.append({"result_row": row, "exit_code": wire.process.returncode, "events": wire.events})
+
+    print(f"{label} {version}: {len(PRODUCT_TOOLS)} catalog tools, "
+          f"{sum(map(len, inputs.values()))} input examples and "
+          f"{sum(map(len, results.values()))} result examples passed")
+    return {"server": label, "protocol_version": version, "case": "tool_catalog", "connections": cases}
+
+
 async def main():
     rust = [str(ROOT / "target/debug/alchemy-stdio-probe")]
     servers = (
@@ -350,6 +419,8 @@ async def main():
             cases.append(await exercise(label, command, cwd, version))
         for delimiter in (b"\n", b""):
             cases.append(await exercise_frame_limit(label, command, cwd, delimiter))
+        for version in (MODERN, LEGACY):
+            cases.append(await exercise_tool_fixtures(label, command, cwd, version))
     for version in (MODERN, LEGACY):
         cases.append(await exercise_reservation_recovery(rust, version))
     return cases
@@ -363,6 +434,8 @@ def export_transcript(path, cases):
         "reservation_contract_sha256": sha256(RESERVATION_CONTRACT).hexdigest(),
         "input_contract_sha256": sha256(INPUT_CONTRACT).hexdigest(),
         "result_contract_sha256": sha256(RESULT_CONTRACT).hexdigest(),
+        "input_examples_sha256": sha256(INPUT_EXAMPLES).hexdigest(),
+        "result_examples_sha256": sha256(RESULT_EXAMPLES).hexdigest(),
         "cases": cases,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
