@@ -12,6 +12,7 @@ const RETENTION_SECONDS: i64 = 24 * 60 * 60;
 const DERIVED_RETENTION_SECONDS: i64 = 7 * RETENTION_SECONDS;
 const LEASE_SECONDS: i64 = 30;
 const SWEEP_LIMIT: u32 = 64;
+const DERIVED_READ_GRANTS: &str = "derived_read_grants";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
@@ -100,14 +101,23 @@ impl SourceKind {
     }
 }
 
+/// Derived artifacts with one source, available for explicit read grants.
 #[derive(Clone, Copy)]
-enum DerivedKind {
+pub enum DerivedKind {
     Verdict,
     IncidentReport,
     ImpactReport,
 }
 
 impl DerivedKind {
+    fn producer(self) -> &'static str {
+        match self {
+            Self::Verdict => "paradox",
+            Self::IncidentReport => "blackbox",
+            Self::ImpactReport => "entropy",
+        }
+    }
+
     fn source(self) -> SourceKind {
         match self {
             Self::Verdict => SourceKind::History,
@@ -376,6 +386,14 @@ impl Store {
                 scenario_map_revision TEXT CHECK (length(scenario_map_revision) BETWEEN 1 AND 64),
                 PRIMARY KEY (workspace, artifact_id),
                 FOREIGN KEY (workspace, diff_id) REFERENCES git_diffs (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS derived_read_grants (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                reader TEXT NOT NULL,
+                generation INTEGER NOT NULL CHECK (generation > 0),
+                expires_at INTEGER,
+                PRIMARY KEY (workspace, artifact_id, reader)
              ) STRICT;",
         )?;
         Ok(Self {
@@ -539,7 +557,7 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let (table, source_id, source_generation) = kind.columns();
         let revision_column = match kind {
-            DerivedKind::ImpactReport => "scenario_map_revision",
+            DerivedKind::ImpactReport => "a.scenario_map_revision",
             _ => "NULL",
         };
         let (bytes, digest, source_ref, generation, revision): (
@@ -551,11 +569,14 @@ impl Store {
         ) = tx
             .query_row(
                 &format!(
-                    "SELECT bytes, digest, {source_id}, {source_generation}, {revision_column} FROM {table}
-                     WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3 AND expires_at > ?4
-                       AND length(bytes) BETWEEN 1 AND 1048576"
+                    "SELECT a.bytes, a.digest, a.{source_id}, a.{source_generation}, {revision_column}
+                     FROM {table} AS a LEFT JOIN {DERIVED_READ_GRANTS} AS g
+                       ON g.workspace = a.workspace AND g.artifact_id = a.artifact_id AND g.reader = ?3
+                     WHERE a.workspace = ?1 AND a.artifact_id = ?2 AND a.owner = ?5 AND a.expires_at > ?4
+                       AND (a.owner = ?3 OR g.expires_at > ?4)
+                       AND length(a.bytes) BETWEEN 1 AND 1048576"
                 ),
-                params![scope.workspace, id, scope.owner, now],
+                params![scope.workspace, id, scope.owner, now, kind.producer()],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()?
@@ -564,8 +585,9 @@ impl Store {
         if computed.as_slice() != digest {
             return Err(StoreError::Unavailable);
         }
+        let producer = Scope::new(&scope.workspace, kind.producer())?;
         let (source, _) =
-            self.read_authorized(kind.source(), scope, &source_ref, now, Some(generation))?;
+            self.read_authorized(kind.source(), &producer, &source_ref, now, Some(generation))?;
         let (artifact_id, source_id) = match kind {
             DerivedKind::Verdict => alchemy_contracts::check_verdict_envelope(&bytes),
             DerivedKind::IncidentReport => {
@@ -665,7 +687,13 @@ impl Store {
         now: i64,
         expires_at: i64,
     ) -> Result<()> {
-        self.grant_source_read(SourceKind::History, owner, reader, id, now..expires_at)
+        self.grant_artifact_read(
+            SourceKind::History.tables(),
+            owner,
+            reader,
+            id,
+            now..expires_at,
+        )
     }
 
     pub fn grant_trace_read(
@@ -676,7 +704,13 @@ impl Store {
         now: i64,
         expires_at: i64,
     ) -> Result<()> {
-        self.grant_source_read(SourceKind::FailureTrace, owner, reader, id, now..expires_at)
+        self.grant_artifact_read(
+            SourceKind::FailureTrace.tables(),
+            owner,
+            reader,
+            id,
+            now..expires_at,
+        )
     }
 
     pub fn grant_git_diff_read(
@@ -687,12 +721,38 @@ impl Store {
         now: i64,
         expires_at: i64,
     ) -> Result<()> {
-        self.grant_source_read(SourceKind::GitDiff, owner, reader, id, now..expires_at)
+        self.grant_artifact_read(
+            SourceKind::GitDiff.tables(),
+            owner,
+            reader,
+            id,
+            now..expires_at,
+        )
     }
 
-    fn grant_source_read(
+    /// Share one derived artifact. The reader receives only the derived bytes.
+    pub fn grant_derived_read(
         &self,
-        kind: SourceKind,
+        kind: DerivedKind,
+        owner: &Scope,
+        reader: &Scope,
+        id: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<()> {
+        let (table, _, _) = kind.columns();
+        self.grant_artifact_read(
+            (table, DERIVED_READ_GRANTS),
+            owner,
+            reader,
+            id,
+            now..expires_at,
+        )
+    }
+
+    fn grant_artifact_read(
+        &self,
+        (table, grants): (&'static str, &'static str),
         owner: &Scope,
         reader: &Scope,
         id: &str,
@@ -705,7 +765,6 @@ impl Store {
         {
             return Err(StoreError::Unavailable);
         }
-        let (table, grants) = kind.tables();
         let changed = self.conn.execute(
             &format!(
                 "INSERT INTO {grants} (workspace, artifact_id, reader, generation, expires_at)
@@ -733,20 +792,31 @@ impl Store {
     /// Revocation is idempotent. Keep the generation so that a later grant
     /// cannot make a previously issued lease valid again.
     pub fn revoke_read(&self, owner: &Scope, reader: &Scope, id: &str) -> Result<()> {
-        self.revoke_source_read(SourceKind::History, owner, reader, id)
+        self.revoke_artifact_read(SourceKind::History.tables(), owner, reader, id)
     }
 
     pub fn revoke_trace_read(&self, owner: &Scope, reader: &Scope, id: &str) -> Result<()> {
-        self.revoke_source_read(SourceKind::FailureTrace, owner, reader, id)
+        self.revoke_artifact_read(SourceKind::FailureTrace.tables(), owner, reader, id)
     }
 
     pub fn revoke_git_diff_read(&self, owner: &Scope, reader: &Scope, id: &str) -> Result<()> {
-        self.revoke_source_read(SourceKind::GitDiff, owner, reader, id)
+        self.revoke_artifact_read(SourceKind::GitDiff.tables(), owner, reader, id)
     }
 
-    fn revoke_source_read(
+    pub fn revoke_derived_read(
         &self,
-        kind: SourceKind,
+        kind: DerivedKind,
+        owner: &Scope,
+        reader: &Scope,
+        id: &str,
+    ) -> Result<()> {
+        let (table, _, _) = kind.columns();
+        self.revoke_artifact_read((table, DERIVED_READ_GRANTS), owner, reader, id)
+    }
+
+    fn revoke_artifact_read(
+        &self,
+        (table, grants): (&'static str, &'static str),
         owner: &Scope,
         reader: &Scope,
         id: &str,
@@ -754,7 +824,6 @@ impl Store {
         if owner.workspace != reader.workspace || !valid_id(id) {
             return Err(StoreError::Unavailable);
         }
-        let (table, grants) = kind.tables();
         self.conn.execute(
             &format!(
                 "UPDATE {grants} SET expires_at = NULL

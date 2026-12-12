@@ -16,6 +16,8 @@ The importer principal can publish a v1 Git diff when its base, head and complet
 
 The Entropy principal can publish a v1 impact report with a current lease for the declared diff ID. Suggestions must appear in the scenario list the host resolved for that workspace and diff. A report can have an empty suggestion list when the host supplies no map. Publication records the original bytes, diff grant generation and optional map revision in one transaction. Readers get the map revision alongside the bytes while the original grant and source are available. Scenario suggestions remain evidence for the host's execution policy.
 
+Paradox, Blackbox and Entropy can grant another principal in the same workspace access to a single derived artifact. Each read checks the consumer's grant and the original producer's grant on the source in one database snapshot. A report grant conveys the report bytes. Reading the underlying evidence requires its own authorization.
+
 Run `cargo test --locked -p alchemy-artifact-store-probe` for isolated database checks covering reopen, wrong scope, wrong producer, duplicate ID, expiry, digest mismatch, quota and interrupted publication. [SQLite transaction APIs in rusqlite](https://docs.rs/rusqlite/0.44.0/rusqlite/struct.Connection.html#method.transaction_with_behavior)
 
-M1.2 remains open for storage design review, Synapse run lineage, derived-artifact consumer grants, and limits for grant metadata, tombstones and on-disk usage. The probe uses an operator-provisioned private directory and handles synthetic data only.
+M1.2 remains open for storage design review, Synapse run lineage, and limits for grant metadata, tombstones and on-disk usage. The probe uses an operator-provisioned private directory and handles synthetic data only.

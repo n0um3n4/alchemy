@@ -1,4 +1,4 @@
-use alchemy_artifact_store_probe::{Scope, Store, StoreError};
+use alchemy_artifact_store_probe::{DerivedKind, Scope, Store, StoreError};
 use rusqlite::Connection;
 
 const TRACE: &[u8] = include_bytes!("../../../examples/duplication/art_source.json");
@@ -6,6 +6,84 @@ const REPORT: &[u8] = include_bytes!("../../../examples/duplication/art_report.j
 const FIXED_TRACE: &[u8] = include_bytes!("../../../examples/duplication/art_source_fixed.json");
 const FIXED_REPORT: &[u8] = include_bytes!("../../../examples/duplication/art_report_fixed.json");
 const DAY: i64 = 24 * 60 * 60;
+
+#[test]
+fn a_report_grant_delivers_one_report_while_the_producers_source_grant_is_live()
+-> Result<(), StoreError> {
+    let scratch = tempfile::tempdir().map_err(|_| StoreError::Storage)?;
+    let path = scratch.path().join("evidence.sqlite");
+    let mut writer = Store::open(&path, 8192)?;
+    let recorder = Scope::new("demo", "ackcident")?;
+    let investigator = Scope::new("demo", "blackbox")?;
+    let synapse = Scope::new("demo", "synapse")?;
+    let other = Scope::new("other", "synapse")?;
+    let kind = DerivedKind::IncidentReport;
+    let trace = writer.publish_trace(&recorder, TRACE, 0)?;
+    writer.grant_trace_read(&recorder, &investigator, &trace, 1, DAY)?;
+    let report = writer
+        .lease_trace(&investigator, &trace, 2)?
+        .publish_incident_report(REPORT, 2)?;
+    let reader = Store::open(&path, 8192)?;
+    assert_eq!(
+        reader.read_incident_report(&synapse, &report, 3),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        writer.grant_derived_read(kind, &recorder, &synapse, &report, 3, 8),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        writer.grant_derived_read(kind, &investigator, &other, &report, 3, 8),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        writer.grant_derived_read(
+            DerivedKind::ImpactReport,
+            &investigator,
+            &synapse,
+            &report,
+            3,
+            8
+        ),
+        Err(StoreError::Unavailable)
+    );
+    writer.grant_derived_read(kind, &investigator, &synapse, &report, 3, 8)?;
+    assert_eq!(reader.read_incident_report(&synapse, &report, 3)?, REPORT);
+    assert_eq!(
+        reader.read_incident_report(&other, &report, 3),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        reader.read_trace(&synapse, &trace, 3),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        reader.read_incident_report(&synapse, &report, 8),
+        Err(StoreError::Unavailable)
+    );
+
+    writer.grant_derived_read(kind, &investigator, &synapse, &report, 8, DAY)?;
+    writer.revoke_derived_read(kind, &recorder, &synapse, &report)?;
+    assert_eq!(reader.read_incident_report(&synapse, &report, 9)?, REPORT);
+    writer.revoke_derived_read(kind, &investigator, &synapse, &report)?;
+    assert_eq!(
+        reader.read_incident_report(&synapse, &report, 9),
+        Err(StoreError::Unavailable)
+    );
+    assert_eq!(
+        reader.read_incident_report(&investigator, &report, 9)?,
+        REPORT
+    );
+
+    writer.grant_derived_read(kind, &investigator, &synapse, &report, 9, DAY)?;
+    writer.revoke_trace_read(&recorder, &investigator, &trace)?;
+    writer.grant_trace_read(&recorder, &investigator, &trace, 10, DAY)?;
+    assert_eq!(
+        reader.read_incident_report(&synapse, &report, 10),
+        Err(StoreError::Unavailable)
+    );
+    Ok(())
+}
 
 #[test]
 fn the_report_and_trace_grant_are_rechecked_after_reopen() -> Result<(), StoreError> {
