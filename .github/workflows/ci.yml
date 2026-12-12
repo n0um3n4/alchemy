@@ -65,6 +65,12 @@ jobs:
             sudo apt-get install -y --no-install-recommends strace
           fi
           make test-entropy ENT_NETWORK_SANDBOX="sudo -n unshare --net --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
+      - name: Fetch locked Synapse dependencies
+        working-directory: elixir/synapse
+        env:
+          MIX_ENV: test
+        run: mix deps.get --check-locked
+      - run: make test-synapse
       - name: Rebuild and verify test failure propagation
         if: github.event_name == 'workflow_dispatch' && inputs.reproduce
         run: |

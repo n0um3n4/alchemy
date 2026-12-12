@@ -1,0 +1,217 @@
+defmodule Alchemy.Synapse.WorkflowTest do
+  use ExUnit.Case, async: false
+
+  alias Alchemy.AgentRun
+  alias Alchemy.Synapse.{Budget, Ledger, Profile, ProfileBudgetTest, Runtime, Submissions, Worker}
+
+  @scope {"workflow_lab", "actor"}
+  @input "inventory_baseline"
+
+  setup do
+    conn =
+      start_supervised!(
+        {Postgrex,
+         socket_dir: System.fetch_env!("ALCHEMY_SYN_TEST_SOCKET"),
+         username: "alchemy_test_admin",
+         database: "postgres",
+         pool_size: 8},
+        id: :db
+      )
+
+    Postgrex.query!(conn, "TRUNCATE synapse_events, synapse_tasks, synapse_runs", [])
+    tasks = start_supervised!({Task.Supervisor, max_children: 5})
+    budget = start_supervised!({Budget, Profile.budget()})
+    caller = self()
+
+    model = fn digest, role, input ->
+      send(caller, {:model_ready, role, self()})
+      receive do: (:complete -> Profile.infer(digest, role, input))
+    end
+
+    %{conn: conn, tasks: tasks, budget: budget, model: model, scope: @scope, inputs: [@input]}
+  end
+
+  test "reverse completion produces one ordered, typed join", ctx do
+    run = admit_and_claim(ctx.conn, "reverse")
+    worker = Task.Supervisor.async_nolink(ctx.tasks, fn -> Worker.run(run, ctx) end)
+    {left, right} = both_children()
+    ref = Process.monitor(right)
+    send(right, :complete)
+    assert_receive {:DOWN, ^ref, :process, ^right, :normal}, 3_000
+    assert Process.alive?(left)
+    send(left, :complete)
+
+    assert :ok = Task.await(worker, 5_000)
+    assert finished_steps(ctx.conn, run.id, "completed") == [0, 2, 1, 3]
+    assert Enum.count(finished_steps(ctx.conn, run.id, "dispatched"), &(&1 == 3)) == 1
+
+    assert {:ok, %{"artifact" => artifact, "result" => result}} =
+             Ledger.result(ctx.conn, @scope, run.id, &authorize/2)
+
+    assert :ok = AgentRun.validate_envelope(JSON.encode!(artifact))
+
+    assert result == [
+             %{"role" => "count", "value" => 2},
+             %{"role" => "discrepancy", "value" => 1}
+           ]
+
+    assert ProfileBudgetTest.wait_until_released(ctx.budget)
+  end
+
+  test "cancelling an active supervised run terminates both reserved children", ctx do
+    runtime = start_supervised!({Runtime, ctx})
+    id = admit(ctx.conn, "live_cancel")
+    Runtime.wake(runtime)
+    {left, right} = both_children()
+    refs = Enum.map([left, right], &Process.monitor/1)
+    assert length(Budget.snapshot(ctx.budget)) == 2
+
+    assert {:ok, %{state: "cancelled", accepted: true}} =
+             Ledger.cancel(ctx.conn, @scope, id, &authorize/2)
+
+    Runtime.interrupt(runtime, id)
+    for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, 5_000)
+    assert ProfileBudgetTest.wait_until_released(ctx.budget)
+    assert {:error, :inactive} = Ledger.start_step(ctx.conn, id, 3)
+    assert terminal_events(ctx.conn, id) == ["cancelled"]
+  end
+
+  @tag timeout: 120_000
+  test "500 generated cancellation and completion schedules each commit one terminal outcome",
+       ctx do
+    :rand.seed(:exsss, {115, 627, 953})
+
+    outcomes =
+      Enum.frequencies_by(0..499, fn seed ->
+        run = admit_and_claim(ctx.conn, "schedule_#{seed}")
+        caller = self()
+        finish_together? = seed > 1 and rem(seed, 3) == 2
+
+        worker =
+          Task.Supervisor.async_nolink(ctx.tasks, fn ->
+            Worker.run(run, ctx, fn conn, record ->
+              if finish_together? do
+                send(caller, {:join_ready, self()})
+                receive do: (:publish -> :ok)
+              end
+
+              Ledger.publish(conn, record)
+            end)
+          end)
+
+        {left, right} = both_children()
+        cancel = fn -> Ledger.cancel(ctx.conn, @scope, run.id, &authorize/2) end
+        release = fn pid -> send(pid, :complete) end
+
+        cancellation =
+          case seed do
+            0 ->
+              release.(left)
+              release.(right)
+              assert :ok = Task.await(worker, 5_000)
+              cancel.()
+
+            1 ->
+              outcome = cancel.()
+              release.(left)
+              release.(right)
+              outcome
+
+            _ when finish_together? ->
+              release.(left)
+              release.(right)
+              assert_receive {:join_ready, join}, 4_000
+
+              [cancel_task] =
+                for action <- Enum.shuffle([:cancel, :publish]),
+                    result = act(action, cancel, fn :publish -> send(join, :publish) end),
+                    result != nil,
+                    do: result
+
+              Task.await(cancel_task, 5_000)
+
+            _ ->
+              {early, pending} = [left, right] |> Enum.shuffle() |> Enum.split(rem(seed, 3))
+              Enum.each(early, &complete_first/1)
+              actions = Enum.shuffle([:cancel | pending])
+
+              [cancel_task] =
+                for action <- actions,
+                    result = act(action, cancel, release),
+                    result != nil,
+                    do: result
+
+              Task.await(cancel_task, 5_000)
+          end
+
+        if seed != 0, do: Task.await(worker, 5_000)
+        assert {:ok, %{state: state, accepted: accepted}} = cancellation
+        assert {state, accepted} in [{"cancelled", true}, {"succeeded", false}]
+        assert terminal_events(ctx.conn, run.id) == [state]
+        assert ProfileBudgetTest.wait_until_released(ctx.budget)
+        assert {:error, :inactive} = Ledger.start_step(ctx.conn, run.id, 3)
+        state
+      end)
+
+    assert Map.keys(outcomes) |> Enum.sort() == ["cancelled", "succeeded"]
+    assert Enum.sum(Map.values(outcomes)) == 500
+
+    late_dispatches = """
+    SELECT count(*) FROM synapse_events AS d JOIN synapse_events AS c USING (run_id)
+    WHERE c.kind = 'cancelled' AND d.kind = 'dispatched' AND d.sequence_no > c.sequence_no
+    """
+
+    assert %{rows: [[0]]} = Postgrex.query!(ctx.conn, late_dispatches, [])
+    IO.puts("SYN-1.4 " <> JSON.encode!(%{schedules: 500, outcomes: outcomes, late_dispatches: 0}))
+  end
+
+  defp act(:cancel, cancel, _), do: Task.async(cancel)
+
+  defp act(pid, _, release) do
+    release.(pid)
+    nil
+  end
+
+  defp complete_first(pid) do
+    ref = Process.monitor(pid)
+    send(pid, :complete)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 4_000
+  end
+
+  defp both_children do
+    assert_receive {:model_ready, :count, left}, 4_000
+    assert_receive {:model_ready, :discrepancy, right}, 4_000
+    {left, right}
+  end
+
+  defp admit_and_claim(conn, key) do
+    id = admit(conn, key)
+    assert {:ok, %{id: ^id} = run} = Ledger.claim(conn, @scope, [@input])
+    run
+  end
+
+  defp admit(conn, key) do
+    args = %{"request_key" => key, "input_id" => @input, "profile" => "inventory_summary"}
+
+    assert {:ok, %{run_id: id}} =
+             Submissions.submit(conn, @scope, args, Profile.versions(), &authorize/2)
+
+    id
+  end
+
+  defp authorize(scope, input), do: scope == @scope and input == @input
+
+  defp finished_steps(conn, id, kind) do
+    statement =
+      "SELECT task_index FROM synapse_events WHERE run_id = $1 AND kind = $2 ORDER BY sequence_no"
+
+    Enum.map(Postgrex.query!(conn, statement, [id, kind]).rows, &hd/1)
+  end
+
+  defp terminal_events(conn, id) do
+    statement =
+      "SELECT kind FROM synapse_events WHERE run_id = $1 AND kind IN ('succeeded', 'failed', 'cancelled')"
+
+    Enum.map(Postgrex.query!(conn, statement, [id]).rows, &hd/1)
+  end
+end

@@ -6,14 +6,20 @@ Synapse runs bounded teams of local AI agents on Elixir/OTP. A developer should 
 
 Start in M2 after the M1 contract and synthetic fixture policy pass. Work against one worker node, a temporary PostgreSQL instance and deterministic model doubles.
 
-- [ ] **SYN-1.1** As a developer, I can submit a named workflow and poll it over stdio.
+- [x] **SYN-1.1** As a developer, I can submit a named workflow and poll it over stdio.
   - Capture a conformance transcript covering discovery, a valid run, an unknown profile, a second submission with the same key and a key reused with different inputs. Assert one durable run for identical requests.
-- [ ] **SYN-1.2** As a platform operator, I can bound agent memory and concurrency before a model starts.
+- [x] **SYN-1.2** As a platform operator, I can bound agent memory and concurrency before a model starts.
   - Exercise the model selector with zero available RAM, a near fit, an exact fit and 100 simultaneous contenders for one slot. Record the reservation ledger and assert that only one launch wins.
-- [ ] **SYN-1.3** As a workflow author, I can delegate work and collect a typed result.
+- [x] **SYN-1.3** As a workflow author, I can delegate work and collect a typed result.
   - Run a planner with two independent children and one join. Make the children finish in reverse order. Assert stable output order, one join and rejection of cycles, excessive depth and an unauthorized tool.
-- [ ] **SYN-1.4** As a user, I can cancel a run that still has children.
+- [x] **SYN-1.4** As a user, I can cancel a run that still has children.
   - Race cancellation against completion in 500 generated schedules. Require one terminal outcome, no new dispatch after cancellation commits and eventual release of all reservations.
+
+`make test-synapse` verifies the [prototype](../../../elixir/synapse/README.md)
+against dedicated disposable PostgreSQL clusters and writes both wire
+transcripts and the race totals to `dist/syn-1-wire.json`. The budget test
+holds the winning reservation while the other 99 contenders receive a wait
+decision. Database events record reverse child completion and one join.
 
 ## SYN-2 Beta with multiple workers
 

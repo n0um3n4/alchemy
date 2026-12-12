@@ -14,7 +14,7 @@ defmodule Alchemy.Synapse.SubmissionsTest do
   setup do
     opts = [
       socket_dir: System.fetch_env!("ALCHEMY_SYN_TEST_SOCKET"),
-      username: "synapse_test",
+      username: "alchemy_test_admin",
       database: "postgres",
       pool_size: 8
     ]
