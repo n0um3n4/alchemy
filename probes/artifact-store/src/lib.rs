@@ -1,7 +1,9 @@
 //! Embedded M1.2 storage experiment for synthetic evidence.
 //! The host supplies the scope, private database location, quota, and clock.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, ops::Range, path::Path};
 
@@ -30,8 +32,11 @@ pub enum StoreError {
 }
 
 impl From<rusqlite::Error> for StoreError {
-    fn from(_: rusqlite::Error) -> Self {
-        Self::Storage
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(ErrorCode::DiskFull) => Self::QuotaExceeded,
+            _ => Self::Storage,
+        }
     }
 }
 
@@ -318,6 +323,11 @@ impl Store {
     /// Create a database with explicit limits or raise the persisted limits.
     pub fn open_with_limits(path: &Path, quota_bytes: u32, limits: StoreLimits) -> Result<Self> {
         Self::open_database(path, quota_bytes, Some(limits))
+    }
+
+    /// Return the persisted limits applied when this connection opened.
+    pub fn limits(&self) -> StoreLimits {
+        self.limits
     }
 
     fn open_database(

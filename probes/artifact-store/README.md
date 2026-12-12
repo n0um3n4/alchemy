@@ -10,7 +10,9 @@ All artifact kinds share the workspace quota and ID namespace. The probe adds ta
 
 Each workspace defaults to 65,536 reserved artifact IDs and 65,536 grant rows. Every artifact record counts toward the ID ceiling, including a tombstone after cleanup. Every grant record counts, including expired and revoked grants. Renewing a grant updates its existing slot and advances its generation. Publication and grant creation check these ceilings in the same write transaction as the insert.
 
-`Store::open_with_limits` sets the initial metadata ceilings or raises them. Limits persist with the database. `Store::open` uses the stored ceilings and the payload quota supplied by the host. Reopen existing connections to use a higher ceiling. [SQLite transaction modes](https://www.sqlite.org/lang_transaction.html#deferred_immediate_and_exclusive_transactions)
+`Store::open_with_limits` sets the initial ceilings or raises them. Limits persist with the database. `Store::open` uses the stored ceilings and the payload quota supplied by the host. Reopen existing connections to use a higher ceiling. [SQLite transaction modes](https://www.sqlite.org/lang_transaction.html#deferred_immediate_and_exclusive_transactions)
+
+The main SQLite database file defaults to a 2 GiB ceiling shared by all workspaces in that file. Each connection applies the stored ceiling in whole pages before writing schema or data. An older file above the requested ceiling returns `QuotaExceeded` and keeps its data. SQLite reports failed growth with the same error, and the failed write leaves the ID available for retry. Use the private volume's filesystem quota when you need a total disk limit that includes rollback journals, WAL files and SQLite temporary files. [SQLite page limit](https://www.sqlite.org/pragma.html#pragma_max_page_count) · [SQLite temporary files](https://www.sqlite.org/tempfiles.html)
 
 The Paradox principal can publish a v1 reservation verdict from a history lease. Publication rechecks access, derives the verdict from the stored bytes, and writes its lineage in one transaction. The verdict shares the workspace quota and ID namespace. A read checks the original grant generation and the source history again, so revocation or expiry makes the stored verdict unavailable. The history keeps its original retention deadline.
 
@@ -26,4 +28,4 @@ Synapse can lease a failure trace and the Blackbox report that cites it after an
 
 Run `cargo test --locked -p alchemy-artifact-store-probe` for isolated database checks covering reopen, wrong scope, wrong producer, duplicate ID, expiry, digest mismatch, quota and interrupted publication. [SQLite transaction APIs in rusqlite](https://docs.rs/rusqlite/0.44.0/rusqlite/struct.Connection.html#method.transaction_with_behavior)
 
-M1.2 remains open for storage design review and on-disk usage limits. The embedded probe covers all seven artifact kinds in the synthetic duplication profile. It uses an operator-provisioned private directory.
+M1.2 remains open for storage design review. The embedded probe covers all seven artifact kinds in the synthetic duplication profile. It uses an operator-provisioned private directory.
