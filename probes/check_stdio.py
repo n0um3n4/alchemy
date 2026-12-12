@@ -280,6 +280,25 @@ async def exercise_frame_limit(label, command, cwd, delimiter):
     }
 
 
+async def exercise_legacy_version_fallback(label, command, cwd):
+    offered = "2099-01-01"
+    async with start_probe(command, cwd) as wire:
+        response = await wire.request(1, "initialize", {
+            "protocolVersion": offered,
+            "capabilities": {},
+            "clientInfo": CLIENT,
+        })
+        assert response["result"]["protocolVersion"] == LEGACY, response
+        # This client offered one unsupported revision and closes before initialization finishes.
+        assert await wire.finish() == (b"", b"")
+        assert wire.process.returncode == 0
+    print(f"{label}: offered {LEGACY} after an unsupported legacy initialization")
+    return {
+        "server": label, "case": "legacy_version_fallback", "offered": offered,
+        "protocol_version": LEGACY, "exit_code": wire.process.returncode, "events": wire.events,
+    }
+
+
 def reservation_snapshot(path):
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as ledger:
         effects, effect_id, units, requests = ledger.execute(
@@ -419,6 +438,7 @@ async def main():
             cases.append(await exercise(label, command, cwd, version))
         for delimiter in (b"\n", b""):
             cases.append(await exercise_frame_limit(label, command, cwd, delimiter))
+        cases.append(await exercise_legacy_version_fallback(label, command, cwd))
         for version in (MODERN, LEGACY):
             cases.append(await exercise_tool_fixtures(label, command, cwd, version))
     for version in (MODERN, LEGACY):
