@@ -11,9 +11,10 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from disposable_postgres import disposable_postgres
+from disposable_postgres import Cluster, disposable_postgres
 from disposable_rabbitmq import disposable_rabbitmq, verify_namespace
 from test_ackcident import REQUEST, TOOLS, binary, finished, success
+from test_ack_control import lose_live_worker, until
 from check_stdio import MODERN, initialize_tools, start_probe
 
 
@@ -40,13 +41,13 @@ def matrix_in_namespace(args):
         os.setgid(int(gid))
         os.setuid(int(uid))
 
-    with disposable_rabbitmq(Path(distribution), int(outer)) as port:
+    with disposable_rabbitmq(Path(distribution), int(outer)) as broker:
         code_paths = [
             option for directory in sorted((PROJECT / "_build/test/lib").glob("*/ebin"))
             for option in ("-pa", str(directory))
         ]
         result = subprocess.run(
-            ["elixir", *code_paths, "test/beta_matrix.exs", pg_socket, str(port), trials],
+            ["elixir", *code_paths, "test/beta_matrix.exs", pg_socket, str(broker.port), trials],
             cwd=PROJECT,
             env={"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C.UTF-8",
                  "ERL_FLAGS": "+S 2:2"},
@@ -55,8 +56,30 @@ def matrix_in_namespace(args):
         if result.stderr:
             print(result.stderr, end="", file=sys.stderr)
         result.check_returncode()
-        wire = asyncio.run(replay_on_rabbitmq(Path(executable), pg_socket, port))
-        print(json.dumps({"frames": result.stdout, "wire": wire}))
+        wire = asyncio.run(replay_on_rabbitmq(Path(executable), pg_socket, broker.port))
+        loss = asyncio.run(check_broker_cleanup(Path(executable), pg_socket, broker, code_paths))
+        print(json.dumps({"frames": result.stdout, "wire": wire, "loss": loss}))
+
+
+async def check_broker_cleanup(executable, socket, broker, code_paths):
+    postgres_bin = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
+    cluster = Cluster(postgres_bin, Path(socket))
+    with TemporaryDirectory(prefix="alchemy-ack-loss-") as name:
+        async with start_probe(
+            ["elixir", *code_paths, PROJECT / "test/beta_matrix.exs", "hold", str(broker.port)],
+            PROJECT,
+        ) as holder:
+            foreign = (await asyncio.wait_for(holder.process.stdout.readline(), 7)).decode().strip()
+            assert foreign.startswith("amq.gen-")
+            await until(lambda: broker.queues() == {foreign})
+            loss = await lose_live_worker(
+                executable, Path(name), cluster, broker.port,
+                visible=lambda: len(broker.queues()) == 2,
+            )
+            await until(lambda: broker.queues() == {foreign})
+            loss.update({"expired_queues": 0, "unrelated_queues": 1})
+            assert await holder.finish() == (b"", b"") and holder.process.returncode == 0
+        return loss
 
 
 async def replay_on_rabbitmq(executable, socket, port):
@@ -149,9 +172,11 @@ def exercise(distribution, trials, namespace):
             actual = rows.pop(wire[case]["run_id"])
             assert actual == (2, 1, effects)
             wire[case]["database"] = {"attempts": actual[0], "acknowledgements": actual[1], "effects": actual[2]}
+        loss = recorded["loss"]
+        assert rows.pop(loss["run_id"]) == (1, 0, 0)
         cases = verify_frames(recorded["frames"], rows, trials)
         return {"postgresql": db.sql("SHOW server_version;", read_only=True), "trials": trials,
-                "cases": cases, "replay": wire}
+                "cases": cases, "replay": wire, "ownership": loss}
 
 
 if __name__ == "__main__":

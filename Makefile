@@ -5,7 +5,7 @@ export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
 .PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir build-probe test-probe probe-transcripts test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
-.PHONY: build-ack-lab test-ack-lab test-ack-beta test-ackcident test-paradox test-ack-par build-blackbox test-blackbox test-entropy
+.PHONY: build-ack-lab test-ack-lab test-ack-beta test-ack-control test-ackcident test-paradox test-ack-par build-blackbox test-blackbox test-entropy
 .PHONY: build-synapse test-synapse test-m2
 
 BBX_NETWORK_SANDBOX ?= unshare --user --map-root-user --net
@@ -81,6 +81,10 @@ test-ack-lab: build-ack-lab ## Run the ACKcident worker against disposable Postg
 test-ack-beta: build-ack-lab ## Run the 400-case ACKcident beta matrix with a pinned local RabbitMQ
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ack_beta.py --rabbitmq-root "$(ACK_RABBITMQ_ROOT)" --namespace '$(ACK_BROKER_NAMESPACE)' --output dist/ack-2-matrix.json
+
+test-ack-control: build-ack-lab ## Exercise ACKcident cancellation and ownership recovery
+	cargo build --locked -p ackcident
+	$(PYTHON) scripts/test_ack_control.py --output dist/ack-2-control.json
 
 test-ackcident: build-ack-lab ## Exercise the ACKcident CLI and MCP server
 	cargo build --locked -p ackcident

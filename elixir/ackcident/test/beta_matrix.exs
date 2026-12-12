@@ -1,7 +1,16 @@
 defmodule Alchemy.Ackcident.BetaMatrix do
   @moduledoc false
 
-  alias Alchemy.Ackcident.{Lab, Ledger}
+  alias Alchemy.Ackcident.{Lab, Ledger, Queue}
+
+  def run(["hold", port]) do
+    :ok =
+      Queue.with_queue(String.to_integer(port), "unrelated_control", fn queue ->
+        IO.puts(queue.name)
+        IO.read(:stdio, :line)
+        :ok
+      end)
+  end
 
   def run([socket, port, trials]) do
     {:ok, writer} = Ledger.connect(socket, :worker)

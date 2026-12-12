@@ -29,8 +29,9 @@ Read the [suite roadmap](../../../ROADMAP.md), [protocol proposal](RFC.md) and [
 - [x] **ACK-2.1** As a developer, I can replay a saved schedule with an idempotent worker.
   - Register before-commit, after-commit/before-ack and after-ack crash points, plus the no-fault control. Include an adapter template and reject unreviewed actions. Require both the OTP control and real RabbitMQ with manual acknowledgement and broker redelivery. Repeat each variant and scenario 25 times per backend. Require all 400 runs to match the [expected matrix](RFC.md#scenario-matrix) and zero silent schedule substitutions.
   - `make test-ack-beta` records the 400 matched cases and the live RabbitMQ MCP replay in `dist/ack-2-matrix.json`. `make test-ackcident` checks replay identity and rejection of an edited fixture digest on both MCP revisions. [Adapter record](adapter-template.md) · [Lab setup](../../../servers/ackcident/README.md)
-- [ ] **ACK-2.2** As a lab operator, I can cancel an active run or recover after the controller dies.
+- [x] **ACK-2.2** As a lab operator, I can cancel an active run or recover after the controller dies.
   - Race cancellation with commit, publication and natural completion. Terminate the controller in every active state, restart it and verify a single terminal record, no automatic redelivery across runs and removal of only resources owned by the expired lease.
+  - `make test-ack-control` tests all three interrupted states, cancellation near the database commit and artifact publication, and loss of a live worker. `make test-ack-beta` also verifies that an unrelated queue survives the loss of a RabbitMQ worker lease.
 - [ ] **ACK-2.3** As a platform engineer, I can restrict the load a client may create.
   - Enforce worker, runtime, storage and concurrency caps. Flood with 100 launches at a fixed admission barrier, accept no more than four and reject the rest promptly. Verify duplicate request keys consume one slot and blocked starts leave no lease.
 - [ ] **ACK-2.4** As a maintainer, I can detect an instrumentation bug independently of a worker bug.
