@@ -45,6 +45,10 @@ For the single-host profile use a private, per-workspace artifact directory and 
 
 Large Blackbox indexes and Entropy source trees remain behind their own import registries. For distributed Synapse, the local coordinator owns the store and publishes results. Persist task ownership in PostgreSQL. Remote workers get only authorized task descriptors and submit bounded results. A remote database connection does not grant filesystem access.
 
+### Embedded profile under review
+
+The [synthetic probe](../../probes/artifact-store/README.md) implements the embedded profile with SQLite. One transaction commits the validated bytes, digest and lineage. The store retains reserved IDs and grant generations and checks both row limits and payload quota during admission. Every connection applies the persisted main database page limit. A volume quota can cover the database, journals and temporary files together. Review the embedded profile against the same scope, recovery and evidence criteria as the file and catalog profile.
+
 ## Evolution and tests
 
 Version payload changes explicitly when adding fields to a closed schema. Ship dual readers before new writers and retain the prior supported reader through the compatibility window. Run round trips, wrong-producer tests, double publication races, corruption, filesystem exhaustion, reader expiry and writer crashes. Exercise recovery after every publication step. Compare cross-language accept/reject sets and verify all referenced evidence belongs to the declared run.

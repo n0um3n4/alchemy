@@ -13,3 +13,9 @@ Start with local stdio under a configured owner. Resolve references in a scoped 
 ## Alternatives and tradeoffs
 
 Passing arbitrary commands or endpoints would shorten demo setup and hamper reliable isolation. A universal read-only policy would prevent testing and workflow scheduling. Narrow adapter grants require registration, revocation and auditing. Preserve a negative test for every new capability. Reopen before accepting remote clients, production targets, untrusted tenants or hosted models.
+
+## Embedded storage recommendation
+
+Use one private SQLite database for the [synthetic probe](../../probes/artifact-store/README.md). Keeping bytes and lineage together gives publication and quota admission a single commit boundary. The store checks grant generations within that boundary and reserves old IDs after their payloads expire.
+
+Separate artifact files and a catalog support independently managed payload storage. Their publication protocol needs to reconcile files left after an interrupted catalog commit. The embedded profile has a database size ceiling and a filesystem budget for auxiliary files. Treat the embedded implementation as a candidate for storage review under [ALC-002](../rfc/002-evidence.md).
