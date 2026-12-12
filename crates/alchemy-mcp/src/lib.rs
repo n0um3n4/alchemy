@@ -14,6 +14,12 @@ use rmcp::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{borrow::Cow, io, process::ExitCode, sync::Arc};
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::Semaphore;
 
 mod strict_input;
@@ -38,6 +44,27 @@ pub fn opaque_id() -> Result<String, FailureCode> {
     let mut id = [0; 16];
     getrandom::fill(&mut id).map_err(|_| FailureCode::Internal)?;
     Ok(format!("{:032x}", u128::from_be_bytes(id)))
+}
+
+pub fn private_directory(path: &Path) -> Result<PathBuf, FailureCode> {
+    if !path.exists() {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .map_err(|_| FailureCode::Internal)?;
+    }
+    let metadata = fs::symlink_metadata(path).map_err(|_| FailureCode::Internal)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(FailureCode::InvalidInput);
+    }
+    fs::canonicalize(path).map_err(|_| FailureCode::Internal)
+}
+
+pub fn unix_seconds() -> Result<i64, FailureCode> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| FailureCode::Internal)?;
+    i64::try_from(elapsed.as_secs()).map_err(|_| FailureCode::Internal)
 }
 
 pub fn tool_failure(code: FailureCode) -> Result<CallToolResponse, ErrorData> {

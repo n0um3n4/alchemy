@@ -5,7 +5,7 @@ use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, ops::Range, path::Path};
+use std::{collections::BTreeSet, ops::Range, path::Path, time::Instant};
 
 mod capability;
 mod investigation;
@@ -28,6 +28,7 @@ pub enum StoreError {
     DuplicateId,
     QuotaExceeded,
     Unavailable,
+    Cancelled,
     Storage,
 }
 
@@ -183,6 +184,17 @@ impl ReadLease<'_> {
     /// Derive a reservation verdict and record its lineage under the same
     /// transaction that checks the source lease.
     pub fn publish_verdict(&self, id: &str, run_id: &str, now: i64) -> Result<()> {
+        self.publish_reservation_verdict(id, run_id, now, &|| false)
+            .map(drop)
+    }
+
+    pub fn publish_reservation_verdict(
+        &self,
+        id: &str,
+        run_id: &str,
+        now: i64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<alchemy_contracts::Verdict> {
         if self.kind != SourceKind::History
             || self.scope.owner != "paradox"
             || !valid_id(id)
@@ -192,8 +204,14 @@ impl ReadLease<'_> {
         }
         let tx = Transaction::new_unchecked(&self.store.conn, TransactionBehavior::Immediate)?;
         let source = self.read(now)?;
+        let started = Instant::now();
         let (_, verdict) = alchemy_contracts::check_history_envelope(&source)
             .map_err(|_| StoreError::Unavailable)?;
+        let elapsed_ms =
+            i64::try_from(started.elapsed().as_millis()).map_err(|_| StoreError::Storage)?;
+        if cancelled() {
+            return Err(StoreError::Cancelled);
+        }
         let bytes = serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "kind": "verdict",
@@ -201,12 +219,19 @@ impl ReadLease<'_> {
             "run_id": run_id,
             "producer": "paradox",
             "input_ids": [self.id],
-            "payload": verdict,
+            "payload": &verdict,
         }))
         .map_err(|_| StoreError::Storage)?;
         self.insert_derived(&tx, DerivedKind::Verdict, id, &bytes, now)?;
+        tx.execute(
+            "INSERT INTO verdict_timings (workspace, artifact_id, elapsed_ms) VALUES (?1, ?2, ?3)",
+            params![self.scope.workspace, id, elapsed_ms],
+        )?;
+        if cancelled() {
+            return Err(StoreError::Cancelled);
+        }
         tx.commit()?;
-        Ok(())
+        Ok(verdict)
     }
 
     /// Record a Blackbox report only after checking its claims and current trace lease.
@@ -390,6 +415,13 @@ impl Store {
                 history_generation INTEGER NOT NULL CHECK (history_generation > 0),
                 PRIMARY KEY (workspace, artifact_id),
                 FOREIGN KEY (workspace, history_id) REFERENCES histories (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS verdict_timings (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                elapsed_ms INTEGER NOT NULL CHECK (elapsed_ms BETWEEN 0 AND 9007199254740991),
+                PRIMARY KEY (workspace, artifact_id),
+                FOREIGN KEY (workspace, artifact_id) REFERENCES verdicts (workspace, artifact_id)
              ) STRICT;
              CREATE TABLE IF NOT EXISTS incident_reports (
                 workspace TEXT NOT NULL,
@@ -588,6 +620,28 @@ impl Store {
     pub fn read_verdict(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
         self.read_derived(DerivedKind::Verdict, scope, id, now)
             .map(|record| record.bytes)
+    }
+
+    /// Read the analyzed result with its original elapsed time using the same authorization snapshot.
+    pub fn read_reservation_verdict(
+        &self,
+        scope: &Scope,
+        id: &str,
+        now: i64,
+    ) -> Result<(Vec<u8>, i64)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let record =
+            self.read_derived_in_snapshot(&tx, DerivedKind::Verdict, scope, id, now, None)?;
+        let elapsed_ms = tx
+            .query_row(
+                "SELECT elapsed_ms FROM verdict_timings WHERE workspace = ?1 AND artifact_id = ?2",
+                params![scope.workspace, id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::Unavailable)?;
+        tx.commit()?;
+        Ok((record.bytes, elapsed_ms))
     }
 
     /// Resolve the report and its source trace against a single database snapshot.
