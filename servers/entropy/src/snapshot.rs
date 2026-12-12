@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use crate::{digest, graph::Edge, parser};
+use crate::{branching::Function, digest, graph::Edge, parser};
 use alchemy_contracts::tool_failure::FailureCode;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, open, openat, statat};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ const MAX_OBJECTS: usize = 512;
 const MAX_FILE: usize = 64 * 1024;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "target", "_build", "deps", "vendor"];
-pub const EXTRACTOR_REVISION: &str = "entropy_static_v1";
+pub const EXTRACTOR_REVISION: &str = "entropy_static_v2";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Source {
@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub extractor_revision: Option<String>,
     pub sources: BTreeMap<String, Source>,
     pub edges: Vec<Edge>,
+    #[serde(default)]
+    pub functions: BTreeMap<String, Function>,
     pub unresolved: Vec<Unresolved>,
     pub exclusions: BTreeMap<String, usize>,
 }
@@ -65,6 +67,7 @@ pub fn read(root: &Path, id: &str) -> Result<Snapshot, FailureCode> {
         extractor_revision: Some(EXTRACTOR_REVISION.into()),
         sources: BTreeMap::new(),
         edges: Vec::new(),
+        functions: BTreeMap::new(),
         unresolved: Vec::new(),
         exclusions: BTreeMap::new(),
     };
@@ -151,13 +154,16 @@ pub fn read(root: &Path, id: &str) -> Result<Snapshot, FailureCode> {
                         continue;
                     };
                     let signature = digest(&bytes);
-                    if let Some((module, found)) =
-                        parser::parse(language, &relative, text, &signature)?
-                    {
-                        snapshot
-                            .sources
-                            .insert(relative, Source { signature, module });
-                        references.extend(found);
+                    if let Some(parsed) = parser::parse(language, &relative, text, &signature)? {
+                        snapshot.sources.insert(
+                            relative,
+                            Source {
+                                signature,
+                                module: parsed.module,
+                            },
+                        );
+                        snapshot.functions.extend(parsed.functions);
+                        references.extend(parsed.references);
                     } else {
                         skip(&mut snapshot, "syntax");
                     }

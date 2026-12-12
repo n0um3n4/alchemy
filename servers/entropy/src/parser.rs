@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use alchemy_contracts::tool_failure::FailureCode;
 use tree_sitter::{Node, Parser};
 
+use crate::branching::{self, Function};
+
 #[derive(Clone, Copy)]
 pub enum LanguageKind {
     Rust,
@@ -31,12 +33,18 @@ pub struct Reference {
     pub reason: &'static str,
 }
 
+pub struct Parsed {
+    pub module: String,
+    pub references: Vec<Reference>,
+    pub functions: BTreeMap<String, Function>,
+}
+
 pub fn parse(
     kind: LanguageKind,
     path: &str,
     text: &str,
     source: &str,
-) -> Result<Option<(String, Vec<Reference>)>, FailureCode> {
+) -> Result<Option<Parsed>, FailureCode> {
     let mut parser = Parser::new();
     let language = match kind {
         LanguageKind::Rust => tree_sitter_rust::LANGUAGE,
@@ -227,10 +235,15 @@ pub fn parse(
             });
         }
     }
-    Ok(Some((module, found)))
+    let functions = branching::functions(kind, &module, body, text);
+    Ok(Some(Parsed {
+        module,
+        references: found,
+        functions,
+    }))
 }
 
-fn walk<'tree>(root: Node<'tree>, mut visit: impl FnMut(Node<'tree>) -> bool) {
+pub(crate) fn walk<'tree>(root: Node<'tree>, mut visit: impl FnMut(Node<'tree>) -> bool) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if visit(node) {
@@ -242,17 +255,17 @@ fn walk<'tree>(root: Node<'tree>, mut visit: impl FnMut(Node<'tree>) -> bool) {
     }
 }
 
-fn child<'tree>(node: Node<'tree>, kind: &str) -> Option<Node<'tree>> {
+pub(crate) fn child<'tree>(node: Node<'tree>, kind: &str) -> Option<Node<'tree>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
         .find(|child| child.kind() == kind)
 }
 
-fn bytes<'text>(node: Node<'_>, text: &'text str) -> Option<&'text str> {
+pub(crate) fn bytes<'text>(node: Node<'_>, text: &'text str) -> Option<&'text str> {
     node.utf8_text(text.as_bytes()).ok()
 }
 
-fn call_name<'text>(node: Node<'_>, text: &'text str) -> Option<&'text str> {
+pub(crate) fn call_name<'text>(node: Node<'_>, text: &'text str) -> Option<&'text str> {
     let target = node
         .child_by_field_name("target")
         .filter(|target| target.kind() == "identifier")?;

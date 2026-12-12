@@ -25,12 +25,19 @@ struct Cycle {
 }
 
 #[derive(Serialize)]
+struct BranchDelta<'a> {
+    function_id: &'a str,
+    base: u32,
+    head: u32,
+}
+
+#[derive(Serialize)]
 pub struct Drift<'a> {
     added_violations: Vec<Violation<'a>>,
     removed_violations: Vec<Violation<'a>>,
     added_cycles: Vec<Cycle>,
     removed_cycles: Vec<Cycle>,
-    branch_deltas: [(); 0],
+    branch_deltas: Vec<BranchDelta<'a>>,
     truncated: bool,
 }
 
@@ -79,9 +86,25 @@ pub fn compare<'a>(
             &mut bytes_left,
             &mut truncated,
         )?,
-        branch_deltas: [],
+        branch_deltas: limit(branch_deltas(base, head), &mut bytes_left, &mut truncated)?,
         truncated,
     })
+}
+
+fn branch_deltas<'a>(base: &'a Snapshot, head: &'a Snapshot) -> Vec<BranchDelta<'a>> {
+    base.functions
+        .iter()
+        .filter_map(|(id, before)| {
+            let after = head.functions.get(id)?;
+            let base = before.branches?;
+            let head = after.branches?;
+            (base != head).then_some(BranchDelta {
+                function_id: id,
+                base,
+                head,
+            })
+        })
+        .collect()
 }
 
 fn in_layer(module: &str, layer: &str) -> bool {
