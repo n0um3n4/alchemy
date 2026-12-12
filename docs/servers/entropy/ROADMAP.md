@@ -31,8 +31,9 @@ Enter with ENT-1 complete. Deliver a beta for M3 with two independent sources of
 - [x] **ENT-2.1** As a reviewer, I can distinguish new architectural violations from inherited ones.
   - **Acceptance** · Compare base and head with one reviewed layer rule. Cover deletions, a split cycle, an expanded cycle and an unchanged legacy violation. Require a witness and source span for each new rule violation. Reject incompatible baselines.
   - `make test-entropy` records the layer rule, source spans and actual cycle witnesses on both protocol revisions in `dist/ent-2-drift.json`.
-- [ ] **ENT-2.2** As an architect, I can inspect how modules evolve together.
+- [x] **ENT-2.2** As an architect, I can inspect how modules evolve together.
   - **Acceptance** · Reproduce the hand-calculated coupling example in the RFC. Test shallow history, a merge, a rename, a bulk reformat and a zero denominator. Report included and excluded counts with the analysis window.
+  - `make test-entropy` reproduces the 3/7 Jaccard example on both revisions and records the eligible first-parent window and exclusions in `dist/ent-2-coupling.json`.
 - [ ] **ENT-2.3** As a maintainer, I can identify functions whose branching grew during a change.
   - **Acceptance** · Freeze an explicit per-language counting policy and fixtures for guards, match arms, nested functions and short-circuit operators. Show both counts for the same function key. Label ambiguous matches and suppress misleading deltas.
 - [ ] **ENT-2.4** As a release engineer, I get the same result from a cold index and an incremental update.

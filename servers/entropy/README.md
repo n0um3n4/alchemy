@@ -51,3 +51,9 @@ Call `entropy_drift` with a registered `diff_id` and `policy_id` set to `invento
 Cycle changes track strongly connected component membership across the two snapshots. Each reported component has a closed path in its own revision. A split can report retained smaller cycles. An expansion can cite a path through a newly joined member. Results are bounded by the tool response limit.
 
 Drift requires both snapshots to carry the same supported extractor revision. Reimport immutable inputs to enroll an older snapshot for comparison. The earlier snapshots remain readable for index and impact. Roll back by using the prior executable with its original registered snapshots.
+
+## Historical coupling
+
+Register a trusted, immutable first-parent manifest with `entropy history STATE WORKSPACE HISTORY_ID FILE`. Supply version 1 JSON with `shallow` and `commits`. Each commit has `revision`, `parents` with the first parent first, and `changes`. A change names a `module` with `kind` set to `touch`, or `from` and `to` module identifiers with `kind` set to `rename`. Provide commits in first-parent order from oldest to newest. The importer accepts bounded manifests with up to 512 commits and checks the chain before storing it.
+
+Call `entropy_coupling` with the opaque history ID and a module. Entropy excludes merges and commits touching more than 50 distinct modules, counts each module once per eligible commit and includes both names on a rename. Rankings require at least three joint touches and use the exact ratio of joint to union touches. The report includes its first and last revisions, shallow flag, exclusions and denominator. `make test-entropy` records the 3/7 example and edge cases in `dist/ent-2-coupling.json`. Registered histories use a new record kind and can be retained when rolling back the executable.
