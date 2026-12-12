@@ -1,4 +1,6 @@
 use alchemy_contracts::tool_failure::{FailureCode, ToolFailure};
+use alchemy_request_ledger_probe::Admission;
+use reservation::ReservationProbe;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -11,9 +13,10 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{borrow::Cow, io, process::ExitCode, time::Duration};
+use std::{borrow::Cow, io, path::Path, process::ExitCode, time::Duration};
 use strict_input::FrameError;
 
+mod reservation;
 mod strict_input;
 
 const REVISION: &str = "probe_v1";
@@ -25,6 +28,26 @@ const VERSIONS: &[ProtocolVersion] =
 
 struct Probe {
     tool: Tool,
+    operation: Operation,
+}
+
+enum Operation {
+    Echo,
+    Reservation(ReservationProbe),
+}
+
+impl Operation {
+    fn configured() -> Result<Self, FailureCode> {
+        let mut args = std::env::args_os().skip(1);
+        let flag = args.next();
+        match (flag.as_deref(), args.next(), args.next()) {
+            (None, None, None) => Ok(Self::Echo),
+            (Some(flag), Some(path), None) if flag == "--reservation-ledger" => {
+                ReservationProbe::open(Path::new(&path)).map(Self::Reservation)
+            }
+            _ => Err(FailureCode::InvalidInput),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -36,9 +59,18 @@ struct ProbeContract {
 }
 
 impl Probe {
-    fn load() -> serde_json::Result<Self> {
-        let contract: ProbeContract =
-            serde_json::from_str(include_str!("../../../contracts/v1/probe-tool.json"))?;
+    fn load(operation: Operation) -> serde_json::Result<Self> {
+        let (source, description) = match &operation {
+            Operation::Echo => (
+                include_str!("../../../contracts/v1/probe-tool.json"),
+                "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline.",
+            ),
+            Operation::Reservation(_) => (
+                include_str!("../../../contracts/v1/reservation-probe.json"),
+                "Record one synthetic reservation. An identical request key replays its effect for seven days.",
+            ),
+        };
+        let contract: ProbeContract = serde_json::from_str(source)?;
         let inputs: Value =
             serde_json::from_str(include_str!("../../../contracts/v1/tool-inputs.json"))?;
         let results: Value =
@@ -51,13 +83,9 @@ impl Probe {
                 json!([contract.output_schema, results["error"]]),
             ),
         ]);
-        let tool = Tool::new(
-            contract.name,
-            "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline.",
-            contract.input_schema,
-        )
-        .with_raw_output_schema(output.into());
-        Ok(Self { tool })
+        let tool = Tool::new(contract.name, description, contract.input_schema)
+            .with_raw_output_schema(output.into());
+        Ok(Self { tool, operation })
     }
 }
 
@@ -109,6 +137,24 @@ impl ServerHandler for Probe {
         if request.name != self.tool.name {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
+        if let Operation::Reservation(probe) = &self.operation {
+            return match probe.reserve(request.arguments, context).await {
+                Ok(admission) => {
+                    let (effect_id, replayed) = match admission {
+                        Admission::Committed(id) => (id, false),
+                        Admission::Replayed(id) => (id, true),
+                    };
+                    Ok(CallToolResult::structured(json!({
+                        "effect_id": effect_id.to_string(),
+                        "replayed": replayed
+                    }))
+                    .into())
+                }
+                // rmcp suppresses the reply to a cancelled call.
+                Err(FailureCode::Cancelled) => Ok(CallToolResult::error(Vec::new()).into()),
+                Err(code) => tool_failure(code),
+            };
+        }
         let id = request
             .arguments
             .as_ref()
@@ -137,7 +183,11 @@ impl ServerHandler for Probe {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let Ok(probe) = Probe::load() else {
+    let Ok(operation) = Operation::configured() else {
+        eprintln!("probe_start_failed");
+        return ExitCode::FAILURE;
+    };
+    let Ok(probe) = Probe::load(operation) else {
         eprintln!("probe_start_failed");
         return ExitCode::FAILURE;
     };

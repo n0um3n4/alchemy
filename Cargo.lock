@@ -37,6 +37,7 @@ name = "alchemy-stdio-probe"
 version = "0.0.1"
 dependencies = [
  "alchemy-contracts",
+ "alchemy-request-ledger-probe",
  "getrandom",
  "rmcp",
  "serde",
