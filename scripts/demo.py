@@ -1,10 +1,12 @@
 """Verify the synthetic example. Run each language against its own evidence."""
+from hashlib import sha256
 from pathlib import Path
 import json
 import os
 import re
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "examples" / "duplication"
@@ -40,13 +42,52 @@ def checked_json(data, label):
     return value
 
 
-def fixtures():
+def read_corpus(directory=FIXTURES):
+    directory = directory.absolute()
+    require(directory.is_dir() and directory.resolve() == directory, "Expected a local fixture directory")
+    manifest = directory / "origins.toml"
+    require(not manifest.is_symlink() and manifest.is_file(), "Missing local fixture origins")
+    origin_data = manifest.read_bytes()
+    scan(origin_data, manifest.name)
+    try:
+        groups = tomllib.loads(origin_data.decode("utf8")).get("source")
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        raise ValueError("Invalid fixture origins") from None
+    require(isinstance(groups, list) and groups, "Expected at least one fixture origin group")
+
+    origins = {}
+    for group in groups:
+        require(isinstance(group, dict), "Invalid fixture origin group")
+        origin, names = group.get("origin"), group.get("files")
+        require(isinstance(origin, str) and origin.strip(), "Expected a fixture origin description")
+        require(isinstance(names, list) and names, "Expected fixture files for each origin")
+        scan(origin.encode("utf8"), "fixture origin")
+        for name in names:
+            require(
+                isinstance(name, str) and Path(name).name == name and Path(name).suffix == ".json",
+                "Expected a local JSON fixture name",
+            )
+            require(name not in origins, "Fixture has more than one origin")
+            origins[name] = origin
+    require(origins.keys() == {path.name for path in directory.glob("*.json")},
+            "Fixture origins must account for every JSON artifact in the corpus")
+
     entries = {}
-    for path in sorted(FIXTURES.glob("*.json")):
-        obj = checked_json(path.read_bytes(), path.name)
-        require(isinstance(obj, dict), f"Expected an artifact object in {path.name}")
-        require(path.stem == obj.get("artifact_id"), f"wrong artifact name in {path.name}")
+    inventory = []
+    for name, origin in sorted(origins.items()):
+        path = directory / name
+        require(not path.is_symlink() and path.is_file(), f"Expected a regular fixture file for {name}")
+        data = path.read_bytes()
+        obj = checked_json(data, name)
+        require(isinstance(obj, dict), f"Expected an artifact object in {name}")
+        require(path.stem == obj.get("artifact_id"), f"wrong artifact name in {name}")
         entries[path.stem] = obj
+        inventory.append({"file": name, "origin": origin, "sha256": sha256(data).hexdigest()})
+    return entries, inventory
+
+
+def fixtures():
+    entries, _ = read_corpus()
     return entries
 
 

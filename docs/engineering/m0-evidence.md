@@ -19,7 +19,9 @@ To repeat, manually dispatch `ci.yml` with `reproduce=true`. The independent run
 
 ## M0.3 Synthetic corpus
 
-The [fixture inventory](../../examples/duplication/README.md) describes all 12 artifacts. `make schema` rejects a marked synthetic log and checks the checked-in fixtures. `make demo` verifies both executables return only fixed diagnostics when given a synthetic free-text sentinel. The data owner still needs to approve the corpus.
+Run `make fixture-inventory` to validate the 12 checked-in artifacts and their references, exercise the marked log and JSON snapshot controls, and write `dist/synthetic-corpus.json`. The inventory contains each fixture's origin and SHA-256 of its exact bytes. Match those digests to the checkout being reviewed. [Fixture origins](../../examples/duplication/origins.toml) · [Example and controls](../../examples/duplication/README.md)
+
+`make demo` checks the Rust and Elixir fixture results and their fixed diagnostics on rejected inputs. The checker generates the log and snapshot controls locally and inserts the dummy marker into in-memory copies of the synthetic history and trace. The regression for a marked stderr message on a successful child process failed with the previous demo runner and passes with both streams captured. The data owner still needs to approve the corpus. [Control generator](../../scripts/check_fixture_data.py)
 
 ## M0.4 Starter distribution
 

@@ -4,7 +4,7 @@ PYTHON ?= python3
 export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
-.PHONY: help next handbook doctor deps plan status backlog schema test-plan fmt fmt-check lint build test test-rust test-elixir demo check ci source-audit release-check clean
+.PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir demo check ci source-audit release-check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -34,8 +34,10 @@ backlog: ## Refresh planning/backlog.csv from Markdown checkboxes
 	$(PYTHON) scripts/plan.py backlog
 
 schema: ## Check the v1 fixture profile and artifact provenance
-	$(PYTHON) scripts/demo.py --validate
 	$(PYTHON) scripts/check_fixture_data.py --scan
+
+fixture-inventory: ## Export origins, digests and scan results for the synthetic corpus
+	$(PYTHON) scripts/check_fixture_data.py --scan --report dist/synthetic-corpus.json
 
 test-plan: ## Run release gate and fixture regression tests
 	$(PYTHON) -m unittest discover -s tests -v

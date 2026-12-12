@@ -1,0 +1,19 @@
+[[source]]
+files = ["diff-1.json", "art_impact.json"]
+origin = "Hand-authored change to the invented Inventory.Store module and expected impact on Inventory.Worker."
+
+[[source]]
+files = ["art_history.json", "art_history_fixed.json", "art_source.json", "art_source_fixed.json"]
+origin = "Hand-authored reservation attempts and worker events for the naive and idempotent synthetic variants."
+
+[[source]]
+files = ["art_verdict.json", "art_verdict_fixed.json"]
+origin = "Hand-authored expected Paradox verdicts for the two synthetic histories, checked by the Rust demo."
+
+[[source]]
+files = ["art_report.json", "art_report_fixed.json"]
+origin = "Hand-authored expected Blackbox findings for the two synthetic failure traces, checked by the Elixir demo."
+
+[[source]]
+files = ["art_agent.json", "art_agent_fixed.json"]
+origin = "Hand-authored expected Synapse references to the trace and report for each synthetic variant."

@@ -15,11 +15,8 @@ For live, release-blocking integration see [the M4 runbook](../../docs/operation
 
 ## Fixture origins and data checks
 
-| Artifacts | Origin |
-|---|---|
-| `diff-1.json`, `art_impact.json` | Hand-authored source change and expected impact for the synthetic inventory modules |
-| `art_history*.json`, `art_source*.json` | Hand-authored reservation histories and worker traces for the two synthetic variants |
-| `art_verdict*.json`, `art_report*.json` | Expected outputs for those inputs, verified by the Rust and Elixir demo programs |
-| `art_agent*.json` | Hand-authored expected delegation references for the two reports |
+The corpus consists of invented order, run and module identifiers. Each fixture has an origin entry that describes how it was authored. Keep the entry with the fixture when adding or changing examples. [Fixture origins](origins.toml)
 
-The corpus consists of invented order, run and module identifiers. `make schema` scans the fixture files for the dummy sentinel and common credential shapes, and demonstrates that the scan rejects a temporary synthetic log containing the marker. `make demo` supplies the marker as an unexpected field to each fixture executable and checks stdout and stderr for disclosure. These checks cover the starter corpus and fixture executables. Corpus approval belongs to the data owner.
+`make schema` checks the origins, artifact schemas and references, and scans for the dummy sentinel and selected credential shapes. Its negative controls reject a marked synthetic log and a marked JSON snapshot. `make demo` captures both executable output streams and checks the successful results and diagnostics. It also supplies a marked field to each executable to verify the diagnostic on rejected input.
+
+`make fixture-inventory` writes the origins, SHA-256 digests of the exact fixture bytes and negative control results to `dist/synthetic-corpus.json`. Corpus approval belongs to the data owner. [M0 evidence](../../docs/engineering/m0-evidence.md)

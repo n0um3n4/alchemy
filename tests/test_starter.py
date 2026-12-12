@@ -23,8 +23,25 @@ class ContractTest(unittest.TestCase):
         self.assertTrue(process.call_args.kwargs["capture_output"])
 
     def test_goldens_and_provenance(self):
-        self.assertEqual(len(demo.fixtures()), 12)
-        demo.validate(demo.fixtures())
+        entries, inventory = demo.read_corpus()
+        self.assertEqual(len(entries), 12)
+        self.assertEqual(
+            {row["file"]: row["sha256"] for row in inventory},
+            {fixture.name: sha256(fixture.read_bytes()).hexdigest() for fixture in demo.FIXTURES.glob("*.json")},
+        )
+        demo.validate(entries)
+
+    def test_unlisted_fixture_is_rejected_before_decoding(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "origins.toml").write_text(
+                '[[source]]\nfiles = ["registered.json"]\norigin = "Synthetic test"\n',
+                encoding="utf8",
+            )
+            (directory / "registered.json").write_text('{"artifact_id": "registered"}', encoding="utf8")
+            (directory / "unlisted.json").write_text("invalid JSON", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "Fixture origins must account for every JSON artifact"):
+                demo.read_corpus(directory)
 
     def test_wrong_producer_and_unexpected_field(self):
         data = demo.fixtures()
