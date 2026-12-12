@@ -5,7 +5,9 @@ export MIX_ENV := test
 export PYTHONDONTWRITEBYTECODE := 1
 
 .PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir build-probe test-probe probe-transcripts test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
-.PHONY: build-ack-lab test-ack-lab test-ackcident test-paradox test-ack-par
+.PHONY: build-ack-lab test-ack-lab test-ackcident test-paradox test-ack-par build-blackbox test-blackbox
+
+BBX_NETWORK_SANDBOX ?= unshare --user --map-root-user --net
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -82,6 +84,12 @@ test-paradox: ## Exercise the Paradox CLI, MCP server, and authorized evidence r
 test-ack-par: build-ack-lab ## Verify the live ACKcident and Paradox handoff
 	cargo build --locked -p ackcident -p paradox
 	$(PYTHON) scripts/test_paradox.py --live --output dist
+
+build-blackbox:
+	cd elixir/blackbox && mix compile --warnings-as-errors && mix escript.build
+
+test-blackbox: build-blackbox ## Verify Blackbox with networking isolated
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox.py --output dist/bbx-1-wire.json
 
 build-probe:
 	cargo build --locked -p alchemy-stdio-probe

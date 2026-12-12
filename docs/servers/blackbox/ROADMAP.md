@@ -6,14 +6,16 @@ Blackbox reconstructs incidents from approved, local evidence. An engineer shoul
 
 Start in M2 after M1 establishes artifact validation, scoped access and synthetic fixtures. Use Elixir/OTP for bounded ingestion, indexing and queries. Keep networking disabled in the test environment.
 
-- [ ] **BBX-1.1** As a developer, I can investigate an ordered failure trace by opaque ID.
+- [x] **BBX-1.1** As a developer, I can investigate an ordered failure trace by opaque ID.
   - Compare golden outputs for four events ending in a second commit and for the same trace ending in deduplication. Assert exact evidence references and no duplicate finding in the second case.
-- [ ] **BBX-1.2** As a maintainer, I can import a sanitized local OpenTelemetry sample.
+- [x] **BBX-1.2** As a maintainer, I can import a sanitized local OpenTelemetry sample.
   - Validate supported OTLP JSON log and span fixtures, including absent event time, unknown attributes, malformed identifiers and duplicate rows. Check the accepted, rejected and deduplicated counts against the source manifest.
-- [ ] **BBX-1.3** As a responder, I can see which events definitely preceded another.
+- [x] **BBX-1.3** As a responder, I can see which events definitely preceded another.
   - Use two clocks with overlapping uncertainty intervals and reversed wall-clock order. Assert preservation of valid parent relationships, explicit unknown ordering and a gap for inconsistent sequence constraints.
-- [ ] **BBX-1.4** As a reviewer, I can inspect findings without exposing free text.
+- [x] **BBX-1.4** As a reviewer, I can inspect findings without exposing free text.
   - Insert unique synthetic secret markers into messages, stack frames, resource attributes and deployment notes. Scan tool output, temporary indexes, error paths and logs. Require zero marker matches.
+
+Run `make test-blackbox` to reproduce the [offline prototype](../../../elixir/blackbox/README.md) evidence on both MCP revisions. The harness runs with networking isolated and stores sanitized results in `dist/bbx-1-wire.json`.
 
 ## BBX-2 Beta with deployment and queue evidence
 
