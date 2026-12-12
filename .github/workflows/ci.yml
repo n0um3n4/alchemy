@@ -69,6 +69,7 @@ jobs:
       - name: Check the offline Blackbox prototype
         run: |
           make test-blackbox BBX_NETWORK_SANDBOX="sudo -n unshare --net --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
+          make test-blackbox-deployment BBX_NETWORK_SANDBOX="sudo -n unshare --net --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
       - name: Check the offline Entropy prototype
         run: |
           if ! command -v strace >/dev/null; then

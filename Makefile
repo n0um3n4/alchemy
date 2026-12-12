@@ -111,6 +111,10 @@ build-blackbox:
 test-blackbox: build-blackbox ## Verify Blackbox with networking isolated
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox.py --output dist/bbx-1-wire.json
 
+.PHONY: test-blackbox-deployment
+test-blackbox-deployment: build-blackbox ## Compare sealed deployment cohorts with networking isolated
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_deployment.py
+
 test-entropy: ## Verify source extraction, graph witnesses and the Entropy stdio server
 	cargo test --locked --release -p entropy
 	cargo build --locked --release -p entropy

@@ -21,8 +21,9 @@ Run `make test-blackbox` to reproduce the [offline prototype](../../../elixir/bl
 
 At M3, add versioned investigation rules and independently labeled data. Freeze the evaluation set before tuning thresholds.
 
-- [ ] **BBX-2.1** As a service owner, I can compare service behavior around a deployment.
+- [x] **BBX-2.1** As a service owner, I can compare service behavior around a deployment.
   - Run the deployment rule on a known regression, an unrelated service rollout, a traffic shift and a low-volume interval. Require cohort sizes, error counts, effect size and the correct abstention reasons.
+  - Run `make test-blackbox-deployment` for the labeled cohort cases, scoped evidence resolution and the five-point boundary. The harness records the results in `dist/bbx-2-deployment.json`.
 - [ ] **BBX-2.2** As a queue operator, I can distinguish backlog growth from repeated attempts.
   - Test rising queue depth with stable retries, a retry burst at stable depth and missing samples. Verify the separate metrics, exact supporting record references and a gap where classification is unsafe.
 - [ ] **BBX-2.3** As a reviewer, I can reproduce a report and understand what changed.
