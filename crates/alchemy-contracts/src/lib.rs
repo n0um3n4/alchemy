@@ -6,10 +6,12 @@ use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fmt, marker::PhantomData};
 
+mod agent_run;
 mod entropy;
 mod incident_report;
 mod trace;
 mod verdict;
+pub use agent_run::check_agent_run_envelope;
 pub use entropy::{check_git_diff_envelope, check_impact_report_envelope};
 pub use incident_report::check_incident_report_envelope;
 pub use trace::check_failure_trace_envelope;
@@ -59,35 +61,41 @@ struct OriginalEnvelope<T> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SingleInputEnvelope<T> {
+struct InputEnvelope<T, Inputs> {
     schema_version: u32,
     kind: String,
     artifact_id: String,
     run_id: String,
     producer: String,
-    input_ids: [String; 1],
+    input_ids: Inputs,
     payload: JsonObject<T>,
 }
 
-fn decode_single_input_envelope<'de, T: Deserialize<'de>>(
+fn decode_input_envelope<'de, T, Inputs>(
     bytes: &'de [u8],
     kind: &str,
     producer: &str,
     invalid: &'static str,
-) -> Result<SingleInputEnvelope<T>, &'static str> {
+) -> Result<InputEnvelope<T, Inputs>, &'static str>
+where
+    T: Deserialize<'de>,
+    Inputs: Deserialize<'de> + AsRef<[String]>,
+{
     if bytes.len() > MAX_BYTES {
         return Err("too_large");
     }
-    let JsonObject(envelope): JsonObject<SingleInputEnvelope<T>> =
+    let JsonObject(envelope): JsonObject<InputEnvelope<T, Inputs>> =
         serde_json::from_slice(bytes).map_err(|_| invalid)?;
-    let [input_id] = &envelope.input_ids;
     if envelope.schema_version != 1
         || envelope.kind != kind
         || envelope.producer != producer
         || !valid_id(&envelope.artifact_id)
         || !valid_id(&envelope.run_id)
-        || !valid_id(input_id)
-        || &envelope.artifact_id == input_id
+        || envelope
+            .input_ids
+            .as_ref()
+            .iter()
+            .any(|input_id| !valid_id(input_id) || input_id == &envelope.artifact_id)
     {
         return Err(invalid);
     }

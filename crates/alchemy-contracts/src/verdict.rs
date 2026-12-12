@@ -1,4 +1,4 @@
-use super::{JsonObject, MODEL, SingleInputEnvelope, decode_single_input_envelope, valid_id};
+use super::{InputEnvelope, JsonObject, MODEL, decode_input_envelope, valid_id};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -12,8 +12,8 @@ struct Payload {
 
 /// Validate a v1 reservation verdict and return its artifact ID and declared history ID.
 pub fn check_verdict_envelope(bytes: &[u8]) -> Result<(String, String), &'static str> {
-    let envelope: SingleInputEnvelope<Payload> =
-        decode_single_input_envelope(bytes, "verdict", "paradox", "invalid_verdict_envelope")?;
+    let envelope: InputEnvelope<Payload, [String; 1]> =
+        decode_input_envelope(bytes, "verdict", "paradox", "invalid_verdict_envelope")?;
     let [history_id] = envelope.input_ids;
     let JsonObject(payload) = envelope.payload;
     let consistent = match (

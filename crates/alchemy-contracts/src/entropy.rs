@@ -1,6 +1,6 @@
 use super::{
-    JsonObject, MAX_SAFE_INTEGER, OriginalEnvelope, SingleInputEnvelope, decode_original_envelope,
-    decode_single_input_envelope, normalize_integer_zero, valid_id,
+    InputEnvelope, JsonObject, MAX_SAFE_INTEGER, OriginalEnvelope, decode_input_envelope,
+    decode_original_envelope, normalize_integer_zero, valid_id,
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -45,8 +45,8 @@ pub fn check_git_diff_envelope(bytes: &[u8]) -> Result<(), &'static str> {
 /// Validate a v1 impact report and its declared diff reference.
 pub fn check_impact_report_envelope(bytes: &[u8]) -> Result<(), &'static str> {
     let invalid = "invalid_impact_report";
-    let envelope: SingleInputEnvelope<ImpactReport> =
-        decode_single_input_envelope(bytes, "impact_report", "entropy", invalid)?;
+    let envelope: InputEnvelope<ImpactReport, [String; 1]> =
+        decode_input_envelope(bytes, "impact_report", "entropy", invalid)?;
     let JsonObject(report) = envelope.payload;
     if report.changed.len() > MAX_ENTRIES
         || report.affected.len() > MAX_ENTRIES

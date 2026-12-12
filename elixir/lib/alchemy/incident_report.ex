@@ -7,8 +7,8 @@ defmodule Alchemy.IncidentReport do
 
   @spec validate_envelope(binary()) :: :ok | {:error, :invalid_incident_report}
   def validate_envelope(input) do
-    with {:ok, source, payload} <-
-           Artifact.decode_single_input_envelope(input, "incident_report", "blackbox"),
+    with {:ok, [source], payload} <-
+           Artifact.decode_input_envelope(input, "incident_report", "blackbox", 1),
          true <- valid_payload?(payload, source) do
       :ok
     else

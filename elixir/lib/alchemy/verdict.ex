@@ -5,8 +5,8 @@ defmodule Alchemy.Verdict do
 
   @spec validate_envelope(binary()) :: :ok | {:error, :invalid_verdict}
   def validate_envelope(input) do
-    with {:ok, _history, payload} <-
-           Artifact.decode_single_input_envelope(input, "verdict", "paradox"),
+    with {:ok, [_history], payload} <-
+           Artifact.decode_input_envelope(input, "verdict", "paradox", 1),
          true <- valid_payload?(payload) do
       :ok
     else

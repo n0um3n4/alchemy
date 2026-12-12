@@ -1,4 +1,4 @@
-use super::{JsonObject, MAX_SAFE_INTEGER, SingleInputEnvelope, decode_single_input_envelope};
+use super::{InputEnvelope, JsonObject, MAX_SAFE_INTEGER, decode_input_envelope};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -33,8 +33,8 @@ struct Gap {
 /// Validate a v1 incident report's lineage, evidence references, and gaps.
 pub fn check_incident_report_envelope(bytes: &[u8]) -> Result<(), &'static str> {
     let invalid = "invalid_incident_report";
-    let envelope: SingleInputEnvelope<Report> =
-        decode_single_input_envelope(bytes, "incident_report", "blackbox", invalid)?;
+    let envelope: InputEnvelope<Report, [String; 1]> =
+        decode_input_envelope(bytes, "incident_report", "blackbox", invalid)?;
     let [source_id] = envelope.input_ids;
     let JsonObject(report) = envelope.payload;
     if report.findings.len() > 4096 || report.gaps.len() > 4096 {
