@@ -25,14 +25,16 @@ Run `make test-paradox` for the [seven-case corpus](../../../examples/paradox/re
 
 **M3 entry** requires a written sequential specification, the first corpus and an independent implementation plan for the oracle. Freeze the model semantics before tuning performance.
 
-- [ ] **PAR-2.1** As a distributed systems engineer, I can check whether observed register reads admit a legal order.
+- [x] **PAR-2.1** As a distributed systems engineer, I can check whether observed register reads admit a legal order.
   - Build a precedence graph and deterministic backtracking search. Test a stale nonoverlapping read, a legal overlapping read, two competing writes and a case where the first legal-looking branch fails. Independently apply each returned successful order and verify all reads and precedence constraints.
-- [ ] **PAR-2.2** As a correctness reviewer, I can detect false conclusions introduced by pruning.
+- [x] **PAR-2.2** As a correctness reviewer, I can detect false conclusions introduced by pruning.
   - Compare optimized search with direct permutation enumeration for 10,000 seeded histories of up to seven operations. Include repeated values, wide overlap and invalid return values. Require zero verdict disagreements on fully explored cases, no unexpected budget exits on this corpus, and a saved reproducer for any discrepancy.
-- [ ] **PAR-2.3** As a client developer, I can distinguish incomplete observation, search exhaustion and invalid input.
+- [x] **PAR-2.3** As a client developer, I can distinguish incomplete observation, search exhaustion and invalid input.
   - Force one-state, tiny-memory and short-clock budgets in separate tests. Cancel in the middle of an expansion. Assert an inconclusive result for budget exhaustion, no completed verdict for cancellation and immediate release of the execution permit on both paths.
-- [ ] **PAR-2.4** As a maintainer, I can replay an explanation after a dependency upgrade.
+- [x] **PAR-2.4** As a maintainer, I can replay an explanation after a dependency upgrade.
   - Preserve model revision, build identity and charged search counters in the analysis record. Replay the corpus under input permutation and stable renaming. Compare verdicts and validate witnesses after mapping identifiers back. Fail on unreviewed semantic changes.
+
+Run `make test-paradox-beta` for the 10,000-history oracle comparison and nine-case wire corpus on both MCP revisions. The test verifies witness replay, permutation and renaming, build digest and analysis charge persistence, and permit release on all budget exits. See the [operator guide](../../../servers/paradox/README.md).
 
 **M4 integration** feeds [ACKcident](../ackcident/RFC.md) histories directly by ID. The naive post-commit crash must yield a duplicate witness. Replaying the fixed worker must produce a fresh history and a satisfied verdict. Run truncated and unresolved variants too. Assert both verdicts link to their own inputs and that a failure trace cannot be passed as a history. Recheck the minimized failing schedule from fresh evidence.
 

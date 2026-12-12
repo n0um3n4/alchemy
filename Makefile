@@ -7,6 +7,7 @@ export PYTHONDONTWRITEBYTECODE := 1
 .PHONY: help next handbook doctor deps plan status backlog schema fixture-inventory test-plan fmt fmt-check lint build test test-rust test-elixir build-probe test-probe probe-transcripts test-tool-contracts build-artifact-compat test-artifact-compat artifact-compat-report test-history-compat test-verdict-compat test-trace-compat test-report-compat test-entropy-compat test-agent-run-compat demo check ci source-audit release-check clean
 .PHONY: build-ack-lab test-ack-lab test-ack-beta test-ack-control test-ackcident test-paradox test-ack-par build-blackbox test-blackbox test-entropy
 .PHONY: build-synapse test-synapse test-m2
+.PHONY: test-paradox-beta
 
 BBX_NETWORK_SANDBOX ?= unshare --user --map-root-user --net
 ENT_NETWORK_SANDBOX ?= $(BBX_NETWORK_SANDBOX)
@@ -93,6 +94,12 @@ test-ackcident: build-ack-lab ## Exercise the ACKcident CLI and MCP server
 test-paradox: ## Exercise the Paradox CLI, MCP server, and authorized evidence reads
 	cargo build --locked -p paradox
 	$(PYTHON) scripts/test_paradox.py --output dist
+
+test-paradox-beta: ## Compare bounded register search with an independent oracle and verify MCP explanations
+	cargo test --locked --release -p alchemy-contracts --test register_oracle
+	cargo test --locked --release -p paradox
+	cargo build --locked -p paradox
+	$(PYTHON) scripts/test_paradox_beta.py
 
 test-ack-par: build-ack-lab ## Verify the live ACKcident and Paradox handoff
 	cargo build --locked -p ackcident -p paradox
