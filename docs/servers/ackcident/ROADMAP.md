@@ -26,8 +26,9 @@ Read the [suite roadmap](../../../ROADMAP.md), [protocol proposal](RFC.md) and [
 
 **M3 entry** requires ACK-1 evidence and a reviewed cleanup policy for the local runner.
 
-- [ ] **ACK-2.1** As a developer, I can replay a saved schedule with an idempotent worker.
+- [x] **ACK-2.1** As a developer, I can replay a saved schedule with an idempotent worker.
   - Register before-commit, after-commit/before-ack and after-ack crash points, plus the no-fault control. Include an adapter template and reject unreviewed actions. Require both the OTP control and real RabbitMQ with manual acknowledgement and broker redelivery. Repeat each variant and scenario 25 times per backend. Require all 400 runs to match the [expected matrix](RFC.md#scenario-matrix) and zero silent schedule substitutions.
+  - `make test-ack-beta` records the 400 matched cases and the live RabbitMQ MCP replay in `dist/ack-2-matrix.json`. `make test-ackcident` checks replay identity and rejection of an edited fixture digest on both MCP revisions. [Adapter record](adapter-template.md) · [Lab setup](../../../servers/ackcident/README.md)
 - [ ] **ACK-2.2** As a lab operator, I can cancel an active run or recover after the controller dies.
   - Race cancellation with commit, publication and natural completion. Terminate the controller in every active state, restart it and verify a single terminal record, no automatic redelivery across runs and removal of only resources owned by the expired lease.
 - [ ] **ACK-2.3** As a platform engineer, I can restrict the load a client may create.

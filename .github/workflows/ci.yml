@@ -50,6 +50,16 @@ jobs:
           MIX_ENV: test
         run: mix deps.get --check-locked
       - run: make test-ack-lab test-ack-par
+      - name: Run the ACKcident beta matrix in a disposable broker namespace
+        run: |
+          broker_archive="$RUNNER_TEMP/alchemy-rabbitmq-4.3.6.tar.xz"
+          curl --fail --location --retry 2 \
+            https://github.com/rabbitmq/rabbitmq-server/releases/download/v4.3.6/rabbitmq-server-generic-unix-4.3.6.tar.xz \
+            --output "$broker_archive"
+          printf '%s  %s\n' aa0ff5de9ff0136dc42eba21dc3a973cc3b286437cdba0f45556e890509c1614 "$broker_archive" | sha256sum --check
+          tar -xf "$broker_archive" -C "$RUNNER_TEMP"
+          make test-ack-beta ACK_RABBITMQ_ROOT="$RUNNER_TEMP/rabbitmq_server-4.3.6" \
+            ACK_BROKER_NAMESPACE="sudo -n unshare --net --pid --fork --mount-proc -- /usr/bin/env PATH=\"$PATH\""
       - name: Fetch locked Blackbox dependencies
         working-directory: elixir/blackbox
         env:
