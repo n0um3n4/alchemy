@@ -1,0 +1,113 @@
+defmodule Alchemy.Synapse.Profile do
+  @moduledoc false
+
+  @name "inventory_summary"
+  @revision 1
+  @roles [:planner, :count, :discrepancy, :join]
+  @depth 3
+  @tasks 16
+  @digest :crypto.hash(:sha256, "alchemy-inventory-model-double-v1")
+          |> Base.encode16(case: :lower)
+
+  def versions, do: %{@name => @revision}
+
+  def input("inventory_baseline"), do: {:ok, %{expected: 1, observed: 2}}
+  def input("inventory_corrected"), do: {:ok, %{expected: 1, observed: 1}}
+  def input(_), do: {:error, :unavailable_reference}
+
+  def model do
+    %{
+      digest: @digest,
+      roles: [:count, :discrepancy],
+      context: 256,
+      weights: 4_096,
+      runtime: 2_048,
+      cache_per_token: 8,
+      margin: 2_048,
+      latency_us: 100
+    }
+  end
+
+  def budget do
+    %{
+      capacity: 35_000,
+      headroom: 35_000,
+      slots: 4,
+      models: [model()],
+      approved: MapSet.new([@digest])
+    }
+  end
+
+  def infer(@digest, :count, input), do: {:ok, %{role: "count", value: input.observed}}
+
+  def infer(@digest, :discrepancy, input),
+    do: {:ok, %{role: "discrepancy", value: input.observed - input.expected}}
+
+  def infer(_, _, _), do: {:error, :unregistered_model}
+
+  def plan(@name, @revision) do
+    nodes = [
+      %{role: :planner, needs: [], tool: nil},
+      %{role: :count, needs: [0], tool: nil},
+      %{role: :discrepancy, needs: [0], tool: nil},
+      %{role: :join, needs: [1, 2], tool: nil}
+    ]
+
+    with :ok <- validate(nodes, MapSet.new()), do: {:ok, nodes}
+  end
+
+  def plan(_, _), do: {:error, :invalid_profile}
+
+  def validate(nodes, grants) when is_list(nodes) and length(nodes) in 1..@tasks do
+    indexed = Enum.with_index(nodes, fn node, index -> {index, node} end)
+    with :ok <- validate_nodes(indexed, length(nodes), grants), do: visit(indexed, %{})
+  end
+
+  def validate(_, _), do: {:error, :invalid_graph}
+
+  defp validate_nodes([], _size, _grants), do: :ok
+
+  defp validate_nodes([{_index, %{role: role, needs: needs, tool: tool}} | rest], size, grants)
+       when role in @roles and is_list(needs) do
+    cond do
+      length(needs) > size or Enum.uniq(needs) != needs ->
+        {:error, :invalid_graph}
+
+      Enum.any?(needs, &(not is_integer(&1) or &1 < 0 or &1 >= size)) ->
+        {:error, :invalid_graph}
+
+      tool != nil and not MapSet.member?(grants, {role, tool}) ->
+        {:error, :unauthorized_tool}
+
+      true ->
+        validate_nodes(rest, size, grants)
+    end
+  end
+
+  defp validate_nodes(_, _, _), do: {:error, :invalid_graph}
+
+  defp visit([], _depths), do: :ok
+
+  defp visit(nodes, depths) do
+    {ready, blocked} =
+      Enum.split_with(nodes, fn {_, node} ->
+        Enum.all?(node.needs, &Map.has_key?(depths, &1))
+      end)
+
+    case ready do
+      [] ->
+        {:error, :cycle}
+
+      _ ->
+        new_depths =
+          Map.new(ready, fn {index, node} ->
+            parents = Enum.map(node.needs, &Map.fetch!(depths, &1))
+            {index, Enum.max(parents, fn -> -1 end) + 1}
+          end)
+
+        if Enum.any?(new_depths, fn {_, depth} -> depth > @depth end),
+          do: {:error, :depth_limit},
+          else: visit(blocked, Map.merge(depths, new_depths))
+    end
+  end
+end
