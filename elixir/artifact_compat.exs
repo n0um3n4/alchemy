@@ -6,6 +6,8 @@ validate =
     ["verdict"] -> &Alchemy.Verdict.validate_envelope/1
     ["failure_trace"] -> &Alchemy.Trace.investigate_envelope/1
     ["incident_report"] -> &Alchemy.IncidentReport.validate_envelope/1
+    ["git_diff"] -> &Alchemy.Entropy.validate_diff_envelope/1
+    ["impact_report"] -> &Alchemy.Entropy.validate_impact_envelope/1
   end
 
 IO.stream(:stdio, :line)
