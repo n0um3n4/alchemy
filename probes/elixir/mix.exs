@@ -7,7 +7,12 @@ defmodule Alchemy.StdioProbe.MixProject do
       version: "0.0.1",
       elixir: "~> 1.18",
       package: [licenses: ["Unlicense"]],
-      deps: [{:anubis_mcp, "== 2.2.0"}]
+      deps: [
+        {:alchemy_contracts, path: "../../elixir"},
+        {:anubis_mcp, "== 2.2.0"}
+      ]
     ]
   end
+
+  def application, do: [extra_applications: [:crypto]]
 end

@@ -1,3 +1,4 @@
+use alchemy_contracts::tool_failure::{FailureCode, ToolFailure};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -8,13 +9,13 @@ use rmcp::{
     service::{QuitReason, RequestContext},
     transport::{async_rw::AsyncRwTransport, stdio_pipes},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{borrow::Cow, process::ExitCode, time::Duration};
+use std::{borrow::Cow, io, process::ExitCode, time::Duration};
 use strict_input::FrameError;
 
 mod strict_input;
 
-const NAME: &str = "alchemy_probe";
 const REVISION: &str = "probe_v1";
 const SLOW_FIXTURE: &str = "test_deadline";
 const REQUEST_DEADLINE: Duration = Duration::from_millis(250);
@@ -22,10 +23,53 @@ const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
 
-struct Probe;
+struct Probe {
+    tool: Tool,
+}
 
-fn id_schema() -> Value {
-    json!({"type":"string","minLength":1,"maxLength":64,"not":{"pattern":"[^A-Za-z0-9_-]"}})
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeContract {
+    name: String,
+    input_schema: JsonObject,
+    output_schema: JsonObject,
+}
+
+impl Probe {
+    fn load() -> serde_json::Result<Self> {
+        let contract: ProbeContract =
+            serde_json::from_str(include_str!("../../../contracts/v1/probe-tool.json"))?;
+        let inputs: Value =
+            serde_json::from_str(include_str!("../../../contracts/v1/tool-inputs.json"))?;
+        let results: Value =
+            serde_json::from_str(include_str!("../../../contracts/v1/tool-results.json"))?;
+        let output = JsonObject::from_iter([
+            ("type".into(), json!("object")),
+            ("$defs".into(), json!({"id": inputs["$defs"]["id"]})),
+            (
+                "oneOf".into(),
+                json!([contract.output_schema, results["error"]]),
+            ),
+        ]);
+        let tool = Tool::new(
+            contract.name,
+            "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline.",
+            contract.input_schema,
+        )
+        .with_raw_output_schema(output.into());
+        Ok(Self { tool })
+    }
+}
+
+fn tool_failure(code: FailureCode) -> Result<CallToolResponse, ErrorData> {
+    let mut correlation = [0; 16];
+    getrandom::fill(&mut correlation)
+        .map_err(|_| ErrorData::internal_error("Could not create a correlation ID", None))?;
+    let failure = ToolFailure::new(code, correlation);
+    let body = serde_json::to_value(&failure)
+        .map_err(|_| ErrorData::internal_error("Could not encode a tool error", None))?;
+    let _ = failure.write_event(&mut io::stderr().lock());
+    Ok(CallToolResult::structured_error(body).into())
 }
 
 fn valid_id(id: &str) -> bool {
@@ -54,28 +98,7 @@ impl ServerHandler for Probe {
         if request.and_then(|page| page.cursor).is_some() {
             return Err(ErrorData::invalid_params("Invalid cursor", None));
         }
-        let input = JsonObject::from_iter([
-            ("type".into(), json!("object")),
-            ("additionalProperties".into(), json!(false)),
-            ("required".into(), json!(["id"])),
-            ("properties".into(), json!({"id":id_schema()})),
-        ]);
-        let output = JsonObject::from_iter([
-            ("type".into(), json!("object")),
-            ("additionalProperties".into(), json!(false)),
-            ("required".into(), json!(["id", "revision"])),
-            (
-                "properties".into(),
-                json!({"id":id_schema(),"revision":{"const":REVISION}}),
-            ),
-        ]);
-        let tool = Tool::new(
-            NAME,
-            "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline.",
-            input,
-        )
-        .with_raw_output_schema(output.into());
-        Ok(ListToolsResult::with_all_items(vec![tool]))
+        Ok(ListToolsResult::with_all_items(vec![self.tool.clone()]))
     }
 
     async fn call_tool(
@@ -83,7 +106,7 @@ impl ServerHandler for Probe {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if request.name != NAME {
+        if request.name != self.tool.name {
             return Err(ErrorData::invalid_params("Unknown tool", None));
         }
         let id = request
@@ -99,27 +122,31 @@ impl ServerHandler for Probe {
                     biased;
                     // rmcp drops the response after it removes the cancelled request.
                     _ = context.ct.cancelled() => {
-                        Ok(CallToolResult::structured_error(json!({"code":"cancelled"})).into())
+                        Ok(CallToolResult::error(Vec::new()).into())
                     }
                     _ = tokio::time::sleep(REQUEST_DEADLINE) => {
-                        Ok(CallToolResult::structured_error(json!({"code":"deadline"})).into())
+                        tool_failure(FailureCode::Deadline)
                     }
                 }
             }
             Some(id) => Ok(CallToolResult::structured(json!({"id":id,"revision":REVISION})).into()),
-            None => Err(ErrorData::invalid_params("Expected one synthetic ID", None)),
+            None => tool_failure(FailureCode::InvalidInput),
         }
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    let Ok(probe) = Probe::load() else {
+        eprintln!("probe_start_failed");
+        return ExitCode::FAILURE;
+    };
     let (reader, writer) = stdio_pipes();
     let (sdk_input, filter_output) = tokio::io::duplex(8192);
     let transport =
         AsyncRwTransport::new(sdk_input, writer).with_max_line_length(MAX_FRAME_BYTES + 1);
     let server = async {
-        match Probe.serve(transport).await {
+        match probe.serve(transport).await {
             Ok(service) => match service.waiting().await {
                 Ok(QuitReason::Closed | QuitReason::Cancelled) => ExitCode::SUCCESS,
                 _ => {

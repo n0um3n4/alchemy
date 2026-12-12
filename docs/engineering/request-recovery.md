@@ -8,4 +8,4 @@ The probe completes the effect on admission, so its replay window runs for seven
 
 Run `cargo test --locked -p alchemy-request-ledger-probe` to discard a committed reply, reopen the database and assert one effect after replay and conflict. The suite also checks concurrent retries, different scopes, expiry and a forced transaction rollback between the effect and key writes. Run `make test-elixir` for the Elixir diagnostic checks. [Recovery cases](../../probes/request-ledger/tests/recovery.rs)
 
-The probe covers a local synthetic effect and leaves the durable product adapters, transport integration and owner review open.
+The Rust and Elixir stdio probes exercise the same error bodies for invalid tool arguments and deadlines on both MCP versions. Each client checks the matching stderr diagnostic and the absence of the rejected value. The Rust ledger API exercises durable request replay. The reservation wire adapter and owner review remain open. [Stdio probes](../../probes/README.md)

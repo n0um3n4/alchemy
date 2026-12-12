@@ -6,9 +6,13 @@ use rmcp::{
     },
     transport::async_rw::AsyncRwTransport,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{error::Error, path::Path, process::Stdio, time::Duration};
-use tokio::{process::Command, time::timeout};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    time::timeout,
+};
 
 struct ProbeClient;
 
@@ -34,8 +38,11 @@ async fn exercise(command: impl Fn() -> Command) -> Result<(), Box<dyn Error>> {
             let mut child = command()
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()?;
+            let mut diagnostics =
+                BufReader::new(child.stderr.take().ok_or("missing probe stderr")?);
             let transport = AsyncRwTransport::new(
                 child.stdout.take().ok_or("missing probe stdout")?,
                 child.stdin.take().ok_or("missing probe stdin")?,
@@ -52,6 +59,25 @@ async fn exercise(command: impl Fn() -> Command) -> Result<(), Box<dyn Error>> {
                 result.structured_content,
                 Some(json!({"id":"sdk_order-1","revision":"probe_v1"}))
             );
+
+            let rejected = JsonObject::from_iter([
+                ("id".into(), json!("sdk_order-1")),
+                ("extra".into(), json!("synthetic_sdk_rejected_field")),
+            ]);
+            let failure = client
+                .call_tool(CallToolRequestParams::new("alchemy_probe").with_arguments(rejected))
+                .await?;
+            assert_eq!(failure.is_error, Some(true));
+            let body = failure
+                .structured_content
+                .ok_or("missing tool error body")?;
+            assert_eq!(body["code"], "invalid_input");
+            assert_eq!(body["retry"], "correct_request");
+            assert!(!body.to_string().contains("synthetic_sdk_rejected_field"));
+            let mut event = String::new();
+            diagnostics.read_line(&mut event).await?;
+            assert_eq!(serde_json::from_str::<Value>(&event)?, body);
+
             client.cancel().await?;
             assert!(child.wait().await?.success());
             Ok::<_, Box<dyn Error>>(())

@@ -5,6 +5,7 @@ import asyncio
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
@@ -13,6 +14,15 @@ from jsonschema import Draft202012Validator
 ROOT = Path(__file__).resolve().parents[1]
 PROBE_CONTRACT = (ROOT / "contracts/v1/probe-tool.json").read_bytes()
 PROBE_TOOL = json.loads(PROBE_CONTRACT)
+INPUT_CONTRACT = (ROOT / "contracts/v1/tool-inputs.json").read_bytes()
+INPUTS = json.loads(INPUT_CONTRACT)
+RESULT_CONTRACT = (ROOT / "contracts/v1/tool-results.json").read_bytes()
+RESULTS = json.loads(RESULT_CONTRACT)
+PROBE_TOOL["outputSchema"] = {
+    "type": "object",
+    "$defs": {"id": INPUTS["$defs"]["id"]},
+    "oneOf": [PROBE_TOOL["outputSchema"], RESULTS["error"]],
+}
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
 PROTOCOL = "io.modelcontextprotocol/protocolVersion"
@@ -63,6 +73,12 @@ class Wire:
         assert response["id"] == request_id, response
         return response
 
+    async def diagnostic(self):
+        line = await asyncio.wait_for(self.process.stderr.readline(), TIMEOUT)
+        assert line.endswith(b"\n") and len(line) < 256, line
+        self.record("stderr", line)
+        return json.loads(line)
+
     async def finish(self, data=None):
         if data is None:
             self.process.stdin.close()
@@ -77,10 +93,16 @@ class Wire:
         return stdout, stderr
 
 
-async def exercise_deadline(wire, slow):
-    response = await wire.request(7, "tools/call", slow)
-    assert response["result"]["isError"] is True, response
-    assert response["result"]["structuredContent"] == {"code": "deadline"}, response
+async def check_tool_failure(wire, response, code, retry):
+    result = response["result"]
+    assert result["isError"] is True, response
+    body = result["structuredContent"]
+    Draft202012Validator(PROBE_TOOL["outputSchema"]).validate(body)
+    assert body["code"] == code and body["retry"] == retry, body
+    assert re.fullmatch(r"[0-9a-f]{32}", body["correlation_id"]), body
+    assert json.loads(result["content"][0]["text"]) == body, result
+    assert await wire.diagnostic() == body, body
+    return body["correlation_id"]
 
 
 async def exercise_cancellation(wire, slow, call, meta):
@@ -92,9 +114,10 @@ async def exercise_cancellation(wire, slow, call, meta):
     # The second slow request keeps the connection open past the cancelled
     # request's deadline. A stray result for 8 fails the response ID check.
     response = await wire.request(9, "tools/call", slow)
-    assert response["result"]["structuredContent"] == {"code": "deadline"}, response
+    correlation = await check_tool_failure(wire, response, "deadline", "reconcile")
     response = await wire.request(10, "tools/call", call)
     assert response["result"]["isError"] is False, response
+    return correlation
 
 
 async def exercise_duplicate_key(wire, call):
@@ -151,8 +174,8 @@ async def exercise(label, command, cwd, version):
         marker = "synthetic_rejected_field"
         invalid = {**call, "arguments": {"id": "test_order-1", "extra": marker}}
         response = await wire.request(5, "tools/call", invalid)
-        assert response.get("error", {}).get("code") == -32602, response
         assert marker not in json.dumps(response)
+        rejected = await check_tool_failure(wire, response, "invalid_input", "correct_request")
 
         await wire.write(b"{malformed_json\n")
         await wire.send({"id": 6, "method": "tools/call", "params": call})
@@ -163,9 +186,13 @@ async def exercise(label, command, cwd, version):
         assert recovered["id"] == 6 and recovered["result"]["structuredContent"] == expected
 
         slow = {**call, "arguments": {"id": "test_deadline"}}
-        await exercise_deadline(wire, slow)
-        await exercise_cancellation(wire, slow, call, meta)
+        response = await wire.request(7, "tools/call", slow)
+        deadline = await check_tool_failure(wire, response, "deadline", "reconcile")
+        later = await exercise_cancellation(wire, slow, call, meta)
+        assert len({rejected, deadline, later}) == 3
         await exercise_duplicate_key(wire, call)
+        unsupported_tool = await wire.request(15, "tools/call", {**call, "name": "missing_probe"})
+        assert unsupported_tool.get("error", {}).get("code") == -32602, unsupported_tool
 
         frame = json.dumps({
             "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": call,
@@ -186,7 +213,7 @@ async def exercise(label, command, cwd, version):
         if process.returncode is None:
             process.kill()
             await process.wait()
-    print(f"{label} {version}: lifecycle, call, duplicate-key rejection, deadline, cancellation and partial EOF passed")
+    print(f"{label} {version}: lifecycle, calls, redacted errors, cancellation and partial EOF passed")
     return {"server": label, "protocol_version": version, "exit_code": process.returncode, "events": wire.events}
 
 
@@ -232,6 +259,8 @@ def export_transcript(path, cases):
         "transcript_version": 1,
         "client": "python-wire-check",
         "contract_sha256": sha256(PROBE_CONTRACT).hexdigest(),
+        "input_contract_sha256": sha256(INPUT_CONTRACT).hexdigest(),
+        "result_contract_sha256": sha256(RESULT_CONTRACT).hexdigest(),
         "cases": cases,
     }
     path.parent.mkdir(parents=True, exist_ok=True)

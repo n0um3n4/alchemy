@@ -36,6 +36,8 @@ dependencies = [
 name = "alchemy-stdio-probe"
 version = "0.0.1"
 dependencies = [
+ "alchemy-contracts",
+ "getrandom",
  "rmcp",
  "serde",
  "serde_json",

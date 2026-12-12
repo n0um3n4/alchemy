@@ -2,7 +2,7 @@ defmodule Alchemy.StdioProbe.Tool do
   @moduledoc "Echo a synthetic ID. The reserved test_deadline ID exercises the request deadline."
   use Anubis.Server.Component, type: :tool
 
-  alias Anubis.MCP.Error
+  alias Alchemy.ToolFailure
   alias Anubis.Server.Response
 
   defoverridable input_schema: 0
@@ -10,30 +10,25 @@ defmodule Alchemy.StdioProbe.Tool do
   @revision "probe_v1"
   @request_deadline_ms 250
   @id_pattern ~r/\A[A-Za-z0-9_-]{1,64}\z/
-  @id_schema %{
-    "type" => "string",
-    "minLength" => 1,
-    "maxLength" => 64,
-    "not" => %{"pattern" => "[^A-Za-z0-9_-]"}
-  }
+  @probe_contract Path.expand("../../../contracts/v1/probe-tool.json", __DIR__)
+  @input_contract Path.expand("../../../contracts/v1/tool-inputs.json", __DIR__)
+  @result_contract Path.expand("../../../contracts/v1/tool-results.json", __DIR__)
+  @external_resource @probe_contract
+  @external_resource @input_contract
+  @external_resource @result_contract
+  @probe File.read!(@probe_contract) |> JSON.decode!()
+  @inputs File.read!(@input_contract) |> JSON.decode!()
+  @results File.read!(@result_contract) |> JSON.decode!()
 
   @impl true
-  def input_schema do
-    %{
-      "type" => "object",
-      "additionalProperties" => false,
-      "required" => ["id"],
-      "properties" => %{"id" => @id_schema}
-    }
-  end
+  def input_schema, do: @probe["inputSchema"]
 
   @impl true
   def output_schema do
     %{
       "type" => "object",
-      "additionalProperties" => false,
-      "required" => ["id", "revision"],
-      "properties" => %{"id" => @id_schema, "revision" => %{"const" => @revision}}
+      "$defs" => %{"id" => @inputs["$defs"]["id"]},
+      "oneOf" => [@probe["outputSchema"], @results["error"]]
     }
   end
 
@@ -52,8 +47,7 @@ defmodule Alchemy.StdioProbe.Tool do
     receive do
     after
       @request_deadline_ms ->
-        response = Response.structured(Response.tool(), %{"code" => "deadline"})
-        {:reply, %{response | isError: true}, frame}
+        tool_failure(:deadline, frame)
     end
   end
 
@@ -62,12 +56,18 @@ defmodule Alchemy.StdioProbe.Tool do
       response = Response.structured(Response.tool(), %{"id" => id, "revision" => @revision})
       {:reply, response, frame}
     else
-      execute(nil, frame)
+      tool_failure(:invalid_input, frame)
     end
   end
 
-  def execute(_, frame) do
-    {:error, Error.protocol(:invalid_params, %{message: "Expected one synthetic ID"}), frame}
+  def execute(_, frame), do: tool_failure(:invalid_input, frame)
+
+  defp tool_failure(code, frame) do
+    correlation = :crypto.strong_rand_bytes(16)
+    {:ok, body} = ToolFailure.body(code, correlation)
+    _ = ToolFailure.write_event(:stderr, code, correlation)
+    response = Response.structured(Response.tool(), body)
+    {:reply, %{response | isError: true}, frame}
   end
 end
 
