@@ -13,6 +13,7 @@
 /elixir/synapse/_build/
 /elixir/synapse/deps/
 /elixir/synapse/erl_crash.dump
+/elixir/synapse/synapse
 /probes/elixir/_build/
 /probes/elixir/deps/
 /probes/elixir/erl_crash.dump

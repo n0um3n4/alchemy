@@ -7,9 +7,15 @@ defmodule Alchemy.Synapse.MixProject do
       version: "0.0.1",
       elixir: "~> 1.18",
       package: [licenses: ["Unlicense"]],
-      deps: [{:alchemy_contracts, path: ".."}, {:postgrex, "== 0.22.4"}]
+      escript: [main_module: Alchemy.Synapse.Cli, name: "synapse", emu_args: "-noinput"],
+      deps: [
+        {:alchemy_contracts, path: ".."},
+        {:alchemy_mcp, path: "../mcp"},
+        {:anubis_mcp, "== 2.2.0"},
+        {:postgrex, "== 0.22.4"}
+      ]
     ]
   end
 
-  def application, do: [extra_applications: [:crypto]]
+  def application, do: [extra_applications: [:crypto, :logger]]
 end
