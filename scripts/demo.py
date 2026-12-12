@@ -99,8 +99,12 @@ def validate(entries):
     for key, entry in entries.items():
         require(validator.is_valid(entry), f"schema violation in {key}")
         require(all(i in entries for i in entry.get("input_ids", [])), f"missing parent of {key}")
-    require(entries["art_impact"]["input_ids"] == ["diff-1"], "incorrect diff")
-    require("worker_crash_after_commit" in entries["art_impact"]["payload"]["suggested_scenarios"], "missing scenario")
+    impact = entries["art_impact"]
+    require(impact["input_ids"] == ["diff-1"], "incorrect diff")
+    payload = impact["payload"]
+    require("worker_crash_after_commit" in payload["suggested_scenarios"], "missing scenario")
+    require(set(payload["changed"]).isdisjoint(payload["affected"]),
+            "affected modules include changed modules")
     for suffix in ("", "_fixed"):
         h, t, v, r, a = (entries["art_" + k + suffix] for k in ("history", "source", "verdict", "report", "agent"))
         require(h["run_id"] == t["run_id"], "cross-run trace")

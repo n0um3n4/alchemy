@@ -27,10 +27,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
-            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))[a-zA-Z0-9_./-]+$"
+            "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$",
+            "not": {
+              "pattern": "[^A-Za-z0-9_./-]"
+            }
           },
           "minItems": 1,
-          "maxItems": 4096
+          "maxItems": 4096,
+          "uniqueItems": true
         }
       },
       "required": [
@@ -39,6 +43,15 @@
         "files"
       ]
     },
+    "module_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "not": {
+        "pattern": "[^A-Za-z0-9_.-]"
+      }
+    },
     "impact_report": {
       "type": "object",
       "additionalProperties": false,
@@ -46,24 +59,20 @@
         "changed": {
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[a-zA-Z0-9_.-]+$"
+            "$ref": "#/$defs/module_name"
           },
           "minItems": 0,
-          "maxItems": 4096
+          "maxItems": 4096,
+          "uniqueItems": true
         },
         "affected": {
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[a-zA-Z0-9_.-]+$"
+            "$ref": "#/$defs/module_name"
           },
           "minItems": 0,
-          "maxItems": 4096
+          "maxItems": 4096,
+          "uniqueItems": true
         },
         "suggested_scenarios": {
           "type": "array",
@@ -71,7 +80,8 @@
             "$ref": "#/$defs/id"
           },
           "minItems": 0,
-          "maxItems": 4096
+          "maxItems": 4096,
+          "uniqueItems": true
         },
         "coverage": {
           "enum": [
@@ -91,7 +101,17 @@
         "suggested_scenarios",
         "coverage",
         "unresolved_edges"
-      ]
+      ],
+      "if": {
+        "properties": {
+          "coverage": {"const": "complete"}
+        }
+      },
+      "then": {
+        "properties": {
+          "unresolved_edges": {"const": 0}
+        }
+      }
     },
     "history": {
       "type": "object",

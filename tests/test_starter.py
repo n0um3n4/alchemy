@@ -68,6 +68,38 @@ class ContractTest(unittest.TestCase):
             item["payload"]["files"] = [path]
             self.assertFalse(validator.is_valid(item))
 
+    def test_diff_requires_normalized_unique_paths(self):
+        data = demo.fixtures()
+        validator = demo.validate(data)
+        for paths in (
+            ["lib//inventory/store.ex"],
+            ["lib/inventory/store.ex/"],
+            ["lib/inventory/store.ex\n"],
+            ["lib/inventory/store.ex", "lib/inventory/store.ex"],
+        ):
+            with self.subTest(paths=paths):
+                item = deepcopy(data["diff-1"])
+                item["payload"]["files"] = paths
+                self.assertFalse(validator.is_valid(item))
+
+    def test_complete_impact_requires_zero_unresolved_edges(self):
+        data = demo.fixtures()
+        validator = demo.validate(data)
+        item = data["art_impact"]
+        item["payload"]["coverage"] = "complete"
+        self.assertFalse(validator.is_valid(item))
+        item["payload"]["unresolved_edges"] = 0
+        self.assertTrue(validator.is_valid(item))
+        item["payload"]["coverage"] = "partial"
+        self.assertTrue(validator.is_valid(item))
+
+    def test_impact_affected_modules_exclude_changed_modules(self):
+        entries = demo.fixtures()
+        impact = entries["art_impact"]["payload"]
+        impact["affected"].extend(impact["changed"])
+        with self.assertRaisesRegex(ValueError, "affected modules include changed modules"):
+            demo.validate(entries)
+
     def test_duplicate_commit_rejects_worker_crash_as_evidence(self):
         entries = demo.fixtures()
         # Sequence 2 exists in art_source but records the crash, not a commit.
