@@ -1,22 +1,38 @@
 defmodule Alchemy.Blackbox.TraceSnapshot do
   @moduledoc false
   alias Alchemy.{Artifact, Trace}
+  alias Alchemy.Blackbox.Store
 
   @normalizer "failure_trace_v1"
   @default "duplicate_commit_v1"
   @latest "duplicate_commit_latest_v2"
   @bytes 1_048_576
 
-  def seal(path, revision \\ @default, workers \\ 1, chunk \\ 4096)
+  def register(
+        store,
+        path,
+        revision \\ @default,
+        workers \\ 1,
+        chunk \\ 4096,
+        progress \\ fn _ -> :ok end
+      ) do
+    with {:ok, id, snapshot} <- seal(path, revision, workers, chunk, progress),
+         :ok <- progress.(:publishing),
+         :ok <- publish(store, id, snapshot),
+         :ok <- progress.(:published) do
+      {:ok, %{"source_id" => id}}
+    end
+  end
 
-  def seal(path, revision, workers, chunk)
-      when revision in [@default, @latest] and workers in 1..4 and chunk in 64..16_384 do
+  defp seal(path, revision, workers, chunk, progress)
+       when revision in [@default, @latest] and workers in 1..4 and chunk in 64..16_384 do
     with {:ok, %{type: :regular}} <- File.stat(path),
-         {:ok, {:ok, bytes}} <- File.open(path, [:read, :binary], &read(&1, chunk, @bytes, [])),
+         {:ok, {:ok, bytes}} <-
+           File.open(path, [:read, :binary], &read_source(&1, chunk, progress)),
          {:ok, source, trace} <-
            Artifact.decode_original_envelope(bytes, "failure_trace", "ackcident"),
          {:ok, validated} <- Trace.investigate(source, trace),
-         {:ok, findings} <- findings(source, trace["events"], revision, workers) do
+         {:ok, findings} <- findings(source, trace["events"], revision, workers, progress) do
       report = Map.put(validated, "findings", findings)
 
       {:ok, source,
@@ -36,7 +52,17 @@ defmodule Alchemy.Blackbox.TraceSnapshot do
     end
   end
 
-  def seal(_, _, _, _), do: {:error, :invalid_input}
+  defp seal(_, _, _, _, _), do: {:error, :invalid_input}
+
+  defp publish(store, id, snapshot) do
+    case Store.put(store, id, "trace", snapshot) do
+      {:error, :conflict} ->
+        if Store.get(store, id, "trace") == {:ok, snapshot}, do: :ok, else: {:error, :conflict}
+
+      result ->
+        result
+    end
+  end
 
   def manifest(%{"manifest" => manifest}), do: manifest
 
@@ -52,7 +78,7 @@ defmodule Alchemy.Blackbox.TraceSnapshot do
   defp coverage(%{"gaps" => []}), do: "complete"
   defp coverage(_), do: "partial"
 
-  defp findings(source, events, revision, workers) do
+  defp findings(source, events, revision, workers, progress) do
     events
     |> Enum.filter(&(&1["event"] == "committed"))
     |> Enum.group_by(& &1["operation_id"])
@@ -63,13 +89,30 @@ defmodule Alchemy.Blackbox.TraceSnapshot do
       on_timeout: :kill_task
     )
     |> Enum.reduce_while({:ok, []}, fn
-      {:ok, nil}, acc -> {:cont, acc}
-      {:ok, item}, {:ok, acc} -> {:cont, {:ok, [item | acc]}}
-      {:exit, _}, _ -> {:halt, {:error, :deadline}}
+      {:ok, nil}, acc ->
+        {:cont, acc}
+
+      {:ok, item}, {:ok, acc} ->
+        :ok = progress.(:indexing)
+        {:cont, {:ok, [item | acc]}}
+
+      {:exit, _}, _ ->
+        {:halt, {:error, :deadline}}
     end)
     |> case do
       {:ok, items} -> {:ok, Enum.sort_by(items, &List.last(&1["evidence"])["seq"])}
       error -> error
+    end
+  end
+
+  defp read_source(device, chunk, progress) do
+    case IO.binread(device, chunk) do
+      bytes when is_binary(bytes) ->
+        with :ok <- progress.(:parsing),
+             do: read(device, chunk, @bytes - byte_size(bytes), [bytes])
+
+      _ ->
+        {:error, :invalid_input}
     end
   end
 

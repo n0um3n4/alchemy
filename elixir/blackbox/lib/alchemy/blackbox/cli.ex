@@ -27,20 +27,16 @@ defmodule Alchemy.Blackbox.Cli do
   end
 
   defp run(["import-trace", directory, workspace, file]) do
-    with {:ok, store} <- Store.open(directory, workspace),
-         {:ok, id, snapshot} <- TraceSnapshot.seal(file),
-         :ok <- Store.put(store, id, "trace", snapshot) do
-      {:ok, %{"source_id" => id}}
+    with {:ok, store} <- Store.open(directory, workspace) do
+      TraceSnapshot.register(store, file)
     end
   end
 
   defp run(["import-trace", directory, workspace, file, rule, workers, chunk]) do
     with {:ok, store} <- Store.open(directory, workspace),
          {count, ""} <- Integer.parse(workers),
-         {size, ""} <- Integer.parse(chunk),
-         {:ok, id, snapshot} <- TraceSnapshot.seal(file, rule, count, size),
-         :ok <- Store.put(store, id, "trace", snapshot) do
-      {:ok, %{"source_id" => id}}
+         {size, ""} <- Integer.parse(chunk) do
+      TraceSnapshot.register(store, file, rule, count, size)
     else
       {:error, _} = error -> error
       _ -> {:error, :invalid_input}
