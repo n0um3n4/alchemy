@@ -1,10 +1,12 @@
 # M1.2 embedded artifact storage probe
 
-This prototype stores the v1 synthetic reservation-history envelope. The library accepts a host-supplied workspace and owner, a trusted private database location, and an opaque artifact ID for reads. The Ackcident principal can publish history fixtures with their original bytes. The existing history checker validates the payload. Reads verify the stored digest before releasing bytes.
+This prototype stores v1 synthetic reservation histories and failure traces. The library accepts a host-supplied workspace and owner, a trusted private database location, and an opaque artifact ID for reads. The ACKcident principal can publish the original bytes after the corresponding envelope validator accepts them. Reads verify the stored digest before releasing bytes.
 
 The experiment uses a SQLite transaction to keep the payload, ownership, digest and quota decision atomic. The quota counts retained payload bytes. An explicit sweep releases expired payload quota in batches of at most 64 while retaining the ID as a tombstone. The format and storage choice are provisional for [ALC-002](../../docs/rfc/002-evidence.md), which proposes a metadata registry with separate files.
 
 An owner can grant a principal in the same workspace read access to one artifact until a specified expiry. Read leases last at most 30 seconds and recheck the grant generation, expiry, and artifact digest whenever they return bytes. Revocation or renewal invalidates earlier leases across database connections.
+
+History and trace reads use distinct grants and share the workspace quota and ID namespace. The trace tables are created when an existing probe database opens. Use a pre-change backup or a fresh synthetic database when rolling the probe back so the earlier quota check sees every stored artifact in its profile.
 
 The Paradox principal can publish a v1 reservation verdict from a history lease. Publication rechecks access, derives the verdict from the stored bytes, and writes its lineage in one transaction. The verdict shares the workspace quota and ID namespace. A read checks the original grant generation and the source history again, so revocation or expiry makes the stored verdict unavailable. The history keeps its original retention deadline.
 

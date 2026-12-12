@@ -1,9 +1,9 @@
-//! Embedded M1.2 storage experiment for synthetic reservation histories.
+//! Embedded M1.2 storage experiment for synthetic reservation evidence.
 //! The host supplies the scope, private database location, quota, and clock.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{ops::Range, path::Path};
 
 mod capability;
 pub use capability::{AuthorizedCheck, CapabilityPolicy};
@@ -54,10 +54,26 @@ pub struct Store {
     quota_bytes: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    History,
+    FailureTrace,
+}
+
+impl SourceKind {
+    fn tables(self) -> (&'static str, &'static str) {
+        match self {
+            Self::History => ("histories", "history_read_grants"),
+            Self::FailureTrace => ("failure_traces", "trace_read_grants"),
+        }
+    }
+}
+
 /// A short-lived authorization handle. The store checks access again on use.
 pub struct ReadLease<'a> {
     store: &'a Store,
     scope: &'a Scope,
+    kind: SourceKind,
     id: &'a str,
     generation: i64,
     issued_at: i64,
@@ -70,14 +86,18 @@ impl ReadLease<'_> {
             return Err(StoreError::Unavailable);
         }
         self.store
-            .read_authorized(self.scope, self.id, now, Some(self.generation))
+            .read_authorized(self.kind, self.scope, self.id, now, Some(self.generation))
             .map(|(bytes, _)| bytes)
     }
 
     /// Derive a reservation verdict and record its lineage under the same
     /// transaction that checks the source lease.
     pub fn publish_verdict(&self, id: &str, run_id: &str, now: i64) -> Result<()> {
-        if self.scope.owner != "paradox" || !valid_id(id) || !valid_id(run_id) {
+        if self.kind != SourceKind::History
+            || self.scope.owner != "paradox"
+            || !valid_id(id)
+            || !valid_id(run_id)
+        {
             return Err(StoreError::InvalidArtifact);
         }
         let tx = Transaction::new_unchecked(&self.store.conn, TransactionBehavior::Immediate)?;
@@ -135,6 +155,24 @@ impl Store {
                 PRIMARY KEY (workspace, artifact_id, reader),
                 FOREIGN KEY (workspace, artifact_id) REFERENCES histories (workspace, artifact_id)
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS failure_traces (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                digest BLOB NOT NULL CHECK (length(digest) = 32),
+                bytes BLOB CHECK (length(bytes) BETWEEN 1 AND 1048576),
+                PRIMARY KEY (workspace, artifact_id)
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS trace_read_grants (
+                workspace TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                reader TEXT NOT NULL,
+                generation INTEGER NOT NULL CHECK (generation > 0),
+                expires_at INTEGER,
+                PRIMARY KEY (workspace, artifact_id, reader),
+                FOREIGN KEY (workspace, artifact_id) REFERENCES failure_traces (workspace, artifact_id)
+             ) STRICT;
              CREATE TABLE IF NOT EXISTS verdicts (
                 workspace TEXT NOT NULL,
                 artifact_id TEXT NOT NULL,
@@ -157,11 +195,31 @@ impl Store {
     /// Commit the original bytes and their digest together. Incoming IDs name
     /// synthetic fixtures and never participate in filesystem resolution.
     pub fn publish_history(&mut self, scope: &Scope, bytes: &[u8], now: i64) -> Result<String> {
+        self.publish_source(SourceKind::History, scope, bytes, now)
+    }
+
+    /// Commit a validated ACKcident failure trace with its original bytes.
+    pub fn publish_trace(&mut self, scope: &Scope, bytes: &[u8], now: i64) -> Result<String> {
+        self.publish_source(SourceKind::FailureTrace, scope, bytes, now)
+    }
+
+    fn publish_source(
+        &mut self,
+        kind: SourceKind,
+        scope: &Scope,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<String> {
         if scope.owner != "ackcident" {
             return Err(StoreError::InvalidArtifact);
         }
-        let (artifact_id, _) = alchemy_contracts::check_history_envelope(bytes)
-            .map_err(|_| StoreError::InvalidArtifact)?;
+        let artifact_id = match kind {
+            SourceKind::History => {
+                alchemy_contracts::check_history_envelope(bytes).map(|(id, _)| id)
+            }
+            SourceKind::FailureTrace => alchemy_contracts::failure_trace_id(bytes),
+        }
+        .map_err(|_| StoreError::InvalidArtifact)?;
         let expires_at = now
             .checked_add(RETENTION_SECONDS)
             .ok_or(StoreError::Storage)?;
@@ -171,9 +229,12 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         Self::validate_capacity(&tx, self.quota_bytes, scope, &artifact_id, bytes.len())?;
+        let (table, _) = kind.tables();
         tx.execute(
-            "INSERT INTO histories (workspace, artifact_id, owner, expires_at, digest, bytes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            &format!(
+                "INSERT INTO {table} (workspace, artifact_id, owner, expires_at, digest, bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+            ),
             params![
                 scope.workspace,
                 artifact_id,
@@ -196,7 +257,8 @@ impl Store {
     ) -> Result<()> {
         let existing: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM histories WHERE workspace = ?1 AND artifact_id = ?2
-               UNION ALL SELECT 1 FROM verdicts WHERE workspace = ?1 AND artifact_id = ?2)",
+               UNION ALL SELECT 1 FROM verdicts WHERE workspace = ?1 AND artifact_id = ?2
+               UNION ALL SELECT 1 FROM failure_traces WHERE workspace = ?1 AND artifact_id = ?2)",
             params![scope.workspace, id],
             |row| row.get(0),
         )?;
@@ -208,6 +270,7 @@ impl Store {
             "SELECT COALESCE(SUM(length(bytes)), 0) FROM (
                  SELECT bytes FROM histories WHERE workspace = ?1
                  UNION ALL SELECT bytes FROM verdicts WHERE workspace = ?1
+                 UNION ALL SELECT bytes FROM failure_traces WHERE workspace = ?1
              )",
             [&scope.workspace],
             |row| row.get(0),
@@ -239,7 +302,7 @@ impl Store {
         if computed.as_slice() != digest {
             return Err(StoreError::Unavailable);
         }
-        self.read_authorized(scope, &history, now, Some(generation))?;
+        self.read_authorized(SourceKind::History, scope, &history, now, Some(generation))?;
         let (artifact_id, history_id) = alchemy_contracts::check_verdict_envelope(&bytes)
             .map_err(|_| StoreError::Unavailable)?;
         if artifact_id != id || history_id != history {
@@ -251,7 +314,12 @@ impl Store {
 
     /// An inaccessible, missing, expired, or corrupted history is unavailable.
     pub fn read_history(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
-        self.read_authorized(scope, id, now, None)
+        self.read_authorized(SourceKind::History, scope, id, now, None)
+            .map(|(bytes, _)| bytes)
+    }
+
+    pub fn read_trace(&self, scope: &Scope, id: &str, now: i64) -> Result<Vec<u8>> {
+        self.read_authorized(SourceKind::FailureTrace, scope, id, now, None)
             .map(|(bytes, _)| bytes)
     }
 
@@ -261,13 +329,33 @@ impl Store {
         id: &'a str,
         now: i64,
     ) -> Result<ReadLease<'a>> {
+        self.lease_source(SourceKind::History, scope, id, now)
+    }
+
+    pub fn lease_trace<'a>(
+        &'a self,
+        scope: &'a Scope,
+        id: &'a str,
+        now: i64,
+    ) -> Result<ReadLease<'a>> {
+        self.lease_source(SourceKind::FailureTrace, scope, id, now)
+    }
+
+    fn lease_source<'a>(
+        &'a self,
+        kind: SourceKind,
+        scope: &'a Scope,
+        id: &'a str,
+        now: i64,
+    ) -> Result<ReadLease<'a>> {
         let expires_at = now
             .checked_add(LEASE_SECONDS)
             .ok_or(StoreError::Unavailable)?;
-        let (_, generation) = self.read_authorized(scope, id, now, None)?;
+        let (_, generation) = self.read_authorized(kind, scope, id, now, None)?;
         Ok(ReadLease {
             store: self,
             scope,
+            kind,
             id,
             generation,
             issued_at: now,
@@ -285,21 +373,53 @@ impl Store {
         now: i64,
         expires_at: i64,
     ) -> Result<()> {
+        self.grant_source_read(SourceKind::History, owner, reader, id, now..expires_at)
+    }
+
+    pub fn grant_trace_read(
+        &self,
+        owner: &Scope,
+        reader: &Scope,
+        id: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<()> {
+        self.grant_source_read(SourceKind::FailureTrace, owner, reader, id, now..expires_at)
+    }
+
+    fn grant_source_read(
+        &self,
+        kind: SourceKind,
+        owner: &Scope,
+        reader: &Scope,
+        id: &str,
+        window: Range<i64>,
+    ) -> Result<()> {
         if owner.workspace != reader.workspace
             || owner.owner == reader.owner
             || !valid_id(id)
-            || expires_at <= now
+            || window.is_empty()
         {
             return Err(StoreError::Unavailable);
         }
+        let (table, grants) = kind.tables();
         let changed = self.conn.execute(
-            "INSERT INTO history_read_grants (workspace, artifact_id, reader, generation, expires_at)
-             SELECT workspace, artifact_id, ?4, 1, MIN(expires_at, ?6) FROM histories
-             WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3
-               AND bytes IS NOT NULL AND expires_at > ?5
-             ON CONFLICT (workspace, artifact_id, reader) DO UPDATE SET
-                generation = history_read_grants.generation + 1, expires_at = excluded.expires_at",
-            params![owner.workspace, id, owner.owner, reader.owner, now, expires_at],
+            &format!(
+                "INSERT INTO {grants} (workspace, artifact_id, reader, generation, expires_at)
+                 SELECT workspace, artifact_id, ?4, 1, MIN(expires_at, ?6) FROM {table}
+                 WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3
+                   AND bytes IS NOT NULL AND expires_at > ?5
+                 ON CONFLICT (workspace, artifact_id, reader) DO UPDATE SET
+                    generation = {grants}.generation + 1, expires_at = excluded.expires_at"
+            ),
+            params![
+                owner.workspace,
+                id,
+                owner.owner,
+                reader.owner,
+                window.start,
+                window.end
+            ],
         )?;
         if changed == 0 {
             return Err(StoreError::Unavailable);
@@ -310,14 +430,31 @@ impl Store {
     /// Revocation is idempotent. Keep the generation so that a later grant
     /// cannot make a previously issued lease valid again.
     pub fn revoke_read(&self, owner: &Scope, reader: &Scope, id: &str) -> Result<()> {
+        self.revoke_source_read(SourceKind::History, owner, reader, id)
+    }
+
+    pub fn revoke_trace_read(&self, owner: &Scope, reader: &Scope, id: &str) -> Result<()> {
+        self.revoke_source_read(SourceKind::FailureTrace, owner, reader, id)
+    }
+
+    fn revoke_source_read(
+        &self,
+        kind: SourceKind,
+        owner: &Scope,
+        reader: &Scope,
+        id: &str,
+    ) -> Result<()> {
         if owner.workspace != reader.workspace || !valid_id(id) {
             return Err(StoreError::Unavailable);
         }
+        let (table, grants) = kind.tables();
         self.conn.execute(
-            "UPDATE history_read_grants SET expires_at = NULL
-             WHERE workspace = ?1 AND artifact_id = ?2 AND reader = ?4
-               AND EXISTS (SELECT 1 FROM histories
-                    WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3)",
+            &format!(
+                "UPDATE {grants} SET expires_at = NULL
+                 WHERE workspace = ?1 AND artifact_id = ?2 AND reader = ?4
+                   AND EXISTS (SELECT 1 FROM {table}
+                        WHERE workspace = ?1 AND artifact_id = ?2 AND owner = ?3)"
+            ),
             params![owner.workspace, id, owner.owner, reader.owner],
         )?;
         Ok(())
@@ -325,6 +462,7 @@ impl Store {
 
     fn read_authorized(
         &self,
+        kind: SourceKind,
         scope: &Scope,
         id: &str,
         now: i64,
@@ -333,17 +471,20 @@ impl Store {
         if !valid_id(id) {
             return Err(StoreError::Unavailable);
         }
+        let (table, grants) = kind.tables();
         let (bytes, stored_digest, generation): (Vec<u8>, Vec<u8>, i64) = self
             .conn
             .query_row(
-                "SELECT h.bytes, h.digest, CASE WHEN h.owner = ?3 THEN 0 ELSE g.generation END
-                 FROM histories AS h
-                 LEFT JOIN history_read_grants AS g
-                   ON g.workspace = h.workspace AND g.artifact_id = h.artifact_id AND g.reader = ?3
-                 WHERE h.workspace = ?1 AND h.artifact_id = ?2 AND h.expires_at > ?4
-                   AND (h.owner = ?3 OR g.expires_at > ?4)
-                   AND (?5 IS NULL OR ?5 = CASE WHEN h.owner = ?3 THEN 0 ELSE g.generation END)
-                   AND length(h.bytes) BETWEEN 1 AND 1048576 AND length(h.digest) = 32",
+                &format!(
+                    "SELECT a.bytes, a.digest, CASE WHEN a.owner = ?3 THEN 0 ELSE g.generation END
+                     FROM {table} AS a
+                     LEFT JOIN {grants} AS g
+                       ON g.workspace = a.workspace AND g.artifact_id = a.artifact_id AND g.reader = ?3
+                     WHERE a.workspace = ?1 AND a.artifact_id = ?2 AND a.expires_at > ?4
+                       AND (a.owner = ?3 OR g.expires_at > ?4)
+                       AND (?5 IS NULL OR ?5 = CASE WHEN a.owner = ?3 THEN 0 ELSE g.generation END)
+                       AND length(a.bytes) BETWEEN 1 AND 1048576 AND length(a.digest) = 32"
+                ),
                 params![scope.workspace, id, scope.owner, now, expected_generation],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -357,34 +498,32 @@ impl Store {
     }
 
     /// Release expired payload quota in bounded batches. Keep each ID reserved
-    /// so a stale reference can never resolve to a different history.
+    /// so a stale reference can never resolve to a different artifact.
     pub fn sweep_expired(&mut self, scope: &Scope, now: i64) -> Result<usize> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let released = tx.execute(
-            "UPDATE histories SET bytes = NULL
-             WHERE rowid IN (
-                SELECT rowid FROM histories
-                WHERE workspace = ?1 AND owner = ?2 AND expires_at <= ?3 AND bytes IS NOT NULL
-                ORDER BY expires_at, artifact_id
-                LIMIT ?4
-             )",
-            params![scope.workspace, scope.owner, now, SWEEP_LIMIT],
-        )?;
-        let remaining =
-            SWEEP_LIMIT.saturating_sub(u32::try_from(released).map_err(|_| StoreError::Storage)?);
-        let verdicts = tx.execute(
-            "UPDATE verdicts SET bytes = NULL
-             WHERE rowid IN (
-                SELECT rowid FROM verdicts
-                WHERE workspace = ?1 AND owner = ?2 AND expires_at <= ?3 AND bytes IS NOT NULL
-                ORDER BY expires_at, artifact_id LIMIT ?4
-             )",
-            params![scope.workspace, scope.owner, now, remaining],
-        )?;
+        let mut released = 0;
+        for table in ["histories", "verdicts", "failure_traces"] {
+            let remaining = SWEEP_LIMIT
+                .saturating_sub(u32::try_from(released).map_err(|_| StoreError::Storage)?);
+            if remaining == 0 {
+                break;
+            }
+            released += tx.execute(
+                &format!(
+                    "UPDATE {table} SET bytes = NULL
+                     WHERE rowid IN (
+                        SELECT rowid FROM {table}
+                        WHERE workspace = ?1 AND owner = ?2 AND expires_at <= ?3 AND bytes IS NOT NULL
+                        ORDER BY expires_at, artifact_id LIMIT ?4
+                     )"
+                ),
+                params![scope.workspace, scope.owner, now, remaining],
+            )?;
+        }
         tx.commit()?;
-        Ok(released + verdicts)
+        Ok(released)
     }
 }
 

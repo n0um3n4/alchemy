@@ -15,7 +15,7 @@ mod verdict;
 pub use agent_run::check_agent_run_envelope;
 pub use entropy::{check_git_diff_envelope, check_impact_report_envelope};
 pub use incident_report::check_incident_report_envelope;
-pub use trace::check_failure_trace_envelope;
+pub use trace::{check_failure_trace_envelope, failure_trace_id};
 pub use verdict::check_verdict_envelope;
 
 const MODEL: &str = "reservation_once_v1";
