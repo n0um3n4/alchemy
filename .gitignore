@@ -6,6 +6,10 @@
 /elixir/ackcident/deps/
 /elixir/ackcident/erl_crash.dump
 /elixir/ackcident/ackcident_lab
+/elixir/blackbox/_build/
+/elixir/blackbox/deps/
+/elixir/blackbox/erl_crash.dump
+/elixir/blackbox/blackbox
 /probes/elixir/_build/
 /probes/elixir/deps/
 /probes/elixir/erl_crash.dump
