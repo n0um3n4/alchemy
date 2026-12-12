@@ -43,3 +43,11 @@ State is separate from the other servers. Upgrading from the fixture runner
 requires no database migration. To roll back, stop the process and retain its
 workspace directory for reproducibility. The Tree-sitter runtime and Rust
 grammar are MIT-licensed. The Elixir grammar is Apache-2.0.
+
+## Architecture drift
+
+Call `entropy_drift` with a registered `diff_id` and `policy_id` set to `inventory_layers_v1`. The example policy forbids references from `Inventory.Domain` and its submodules to `Inventory.Storage` and its submodules. Entropy compares observed edges by their endpoint modules and reports the supplying source digest and span. A shifted source line preserves the identity of an inherited violation.
+
+Cycle changes track strongly connected component membership across the two snapshots. Each reported component has a closed path in its own revision. A split can report retained smaller cycles. An expansion can cite a path through a newly joined member. Results are bounded by the tool response limit.
+
+Drift requires both snapshots to carry the same supported extractor revision. Reimport immutable inputs to enroll an older snapshot for comparison. The earlier snapshots remain readable for index and impact. Roll back by using the prior executable with its original registered snapshots.
