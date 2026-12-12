@@ -22,3 +22,11 @@ Import a local synthetic snapshot with `blackbox import-deployment STATE WORKSPA
 The input is a version 1 JSON object with `deployments` and `cohorts` arrays. Each deployment carries `id`, `service`, `minute` and `seq`. Each cohort carries `service`, `operation`, `from_minute`, `to_minute`, `requests`, `errors`, `sampling_ppm`, `covered` and `seq`. Use a shared minute origin, half-open ten-minute windows and unique sequence numbers across both arrays. Include all operations for the selected service in both windows. Blackbox stores the sanitized rows and SHA-256 of the source bytes in the private workspace. It rejects snapshots that exceed the prototype's 32 KiB stored record cap.
 
 The rule reports the two cohort sizes and error counts when the windows resolve. It reports an increase of at least five percentage points as a correlation. It abstains when traffic proportions change, either window has fewer than 100 requests, sampling differs, coverage is missing or another rollout overlaps the window. `make test-blackbox-deployment` runs eight labeled cases offline and writes `dist/bbx-2-deployment.json`. Restore the earlier executable to roll back the rule and keep the original snapshot for audit.
+
+## Queue observations
+
+Use `blackbox import-queue STATE WORKSPACE SOURCE FILE` with a version 1 JSON object containing `samples`. Each sample has `queue`, `minute`, `seq`, `depth`, `attempts` and `retries`. Use cumulative attempt and retry counters, unique sequence numbers and at most one sample per queue and minute.
+
+Run `blackbox queue STATE WORKSPACE SOURCE QUEUE LAST_MINUTE` for six consecutive samples ending at the supplied minute. It reports backlog growth and retry bursts separately. Five positive depth changes totaling at least 50 jobs qualify as rising backlog. Retries must exceed 20% of at least 100 attempts to qualify as a burst. Gaps identify missing samples, counter resets or inconsistent totals. Resolve cited ordinals with `blackbox queue-evidence STATE WORKSPACE SOURCE SEQ`.
+
+`make test-blackbox-queue` verifies the boundaries and records the sanitized results in `dist/bbx-2-queue.json`. The queue snapshots use the existing private store and require no database migration.

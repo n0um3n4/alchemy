@@ -24,8 +24,9 @@ At M3, add versioned investigation rules and independently labeled data. Freeze 
 - [x] **BBX-2.1** As a service owner, I can compare service behavior around a deployment.
   - Run the deployment rule on a known regression, an unrelated service rollout, a traffic shift and a low-volume interval. Require cohort sizes, error counts, effect size and the correct abstention reasons.
   - Run `make test-blackbox-deployment` for the labeled cohort cases, scoped evidence resolution and the five-point boundary. The harness records the results in `dist/bbx-2-deployment.json`.
-- [ ] **BBX-2.2** As a queue operator, I can distinguish backlog growth from repeated attempts.
+- [x] **BBX-2.2** As a queue operator, I can distinguish backlog growth from repeated attempts.
   - Test rising queue depth with stable retries, a retry burst at stable depth and missing samples. Verify the separate metrics, exact supporting record references and a gap where classification is unsafe.
+  - `make test-blackbox-queue` verifies seven labeled cases and saves reported totals, evidence references and gaps in `dist/bbx-2-queue.json`.
 - [ ] **BBX-2.3** As a reviewer, I can reproduce a report and understand what changed.
   - Replay the same sealed bundle under different worker counts and input chunk sizes. Compare canonical findings byte for byte. Change one rule version and check that the manifest and relevant finding change.
 - [ ] **BBX-2.4** As a platform operator, I can resume an interrupted import without mixing snapshots.
