@@ -34,6 +34,15 @@ done
 
 The `candidate-advisories` artifact contains the OSV results for the dependency versions in those archives. Run `python3 scripts/check_candidate_advisories.py candidates` to repeat the scan. It sends public package identifiers and versions to OSV and records the manifest digest, query time and returned advisories. [OSV batch API](https://google.github.io/osv.dev/post-v1-querybatch/)
 
+Check the effective ACKcident and Synapse roles from the verified archives with PostgreSQL 18 tools.
+
+```sh
+unshare --user --map-current-user --net --pid --fork --mount-proc --kill-child \
+  python3 scripts/check_candidate_database_roles.py candidates
+```
+
+The audit loads both packaged schemas into a disposable, socket-only PostgreSQL instance. It records table and column permissions, role membership, ownership, schema creation privileges, and grant options. The report includes the manifest, archive, and schema digests. [PostgreSQL privilege inquiry functions](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
+
 Exercise full-volume recovery against the same verified archives on a Linux test host with unprivileged namespaces, the pinned runtime and PostgreSQL tools.
 
 ```sh
