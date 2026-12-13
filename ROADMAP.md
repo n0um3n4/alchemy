@@ -99,8 +99,9 @@ Complete every stage-two product plan. Use a dedicated runner pool with resource
 
 - [ ] **M3.1** As an operator, I can see how every server reacts to pressure.
   - Run controlled overload, disconnect, timeout and cancellation cases per product. Preserve the failure code, maximum resource use, queued count and recovery record. Require bounded admission and zero work left without an owner.
-- [ ] **M3.2** As a maintainer, I can upgrade a beta without silently changing the evidence.
+- [x] **M3.2** As a maintainer, I can upgrade a beta without silently changing the evidence.
   - Read old fixture revisions, surface an unsupported new major version and verify interrupted writes stay invisible. Perform a backup and restore using a disposable lab.
+  - `make test-m3-upgrade` restores M2 records in a fresh lab, verifies a killed transaction stayed invisible and rejects unsupported journal and history versions. [Upgrade evidence](docs/engineering/m3-beta.md)
 - [ ] **M3.3** As a beta user, I can distinguish each supported claim from its limits.
   - Publish the ACK-2 adapter matrix, PAR-2 oracle comparison, BBX-2 rule corpus, ENT-2 accuracy report and SYN-2 node-loss results. Reproduce them from a fresh install on a second runner.
 

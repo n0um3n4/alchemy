@@ -88,6 +88,7 @@ jobs:
       - run: make test-synapse
       - run: make test-synapse-leases
       - run: make test-synapse-effects
+      - run: make test-m3-upgrade
       - name: Verify the pinned Synapse CPU model on a disposable runner
         run: |
           model_dir=$(mktemp -d "$RUNNER_TEMP/alchemy-model.XXXXXXXX")
