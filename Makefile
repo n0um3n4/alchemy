@@ -191,6 +191,14 @@ test-m4: build-ack-lab build-blackbox build-synapse ## Follow a source change th
 	cargo build --locked --release -p ackcident -p paradox -p entropy
 	$(PYTHON) scripts/test_m4_suite.py --rabbitmq-root "$(ACK_RABBITMQ_ROOT)" --namespace '$(ACK_BROKER_NAMESPACE)' --trials "$(M4_TRIALS)" --approved-scenario worker_crash_after_commit
 
+.PHONY: test-m4-compat
+test-m4-compat: ## Check both MCP versions with a built candidate and frozen beta checkout
+	$(PYTHON) scripts/test_m4_compat.py --beta-root "$(M4_BETA_ROOT)" --namespace '$(M2_PROCESS_SANDBOX)'
+
+.PHONY: m4-evidence
+m4-evidence: ## Bind the full M4 trials and compatibility matrix to the same build
+	$(PYTHON) scripts/bind_m4_evidence.py
+
 test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent prototype installations
 	cargo build --locked --release -p ackcident -p paradox -p entropy
 	@for product in ackcident paradox blackbox entropy synapse; do \

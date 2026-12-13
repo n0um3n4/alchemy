@@ -327,7 +327,8 @@ def exercise(args):
         record["postgresql"] = cluster.sql("SHOW server_version;", read_only=True)
     output_file = output / ("m4-acceptance.json" if args.trials == 30 else "m4-smoke.json")
     fixture = record["trials"][0]["controls"]["regression"]
-    record["regression_sha256"] = write(output / "m4-regression.json", fixture)
+    regression = "m4-regression.json" if args.trials == 30 else "m4-smoke-regression.json"
+    record["regression_sha256"] = write(output / regression, fixture)
     write(output_file, record)
     print(f"M4: {args.trials} clean RabbitMQ pairs and an OTP pair matched all five processes")
 

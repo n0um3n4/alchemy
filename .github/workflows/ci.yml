@@ -130,6 +130,38 @@ jobs:
             dist/syn-2-*.json
             dist/m3-upgrade.json
             dist/m3-pressure.json
+      - name: Run the five-server integration suite
+        run: |
+          make test-synapse-blackbox
+          make test-m4 ACK_RABBITMQ_ROOT="$RUNNER_TEMP/rabbitmq_server-4.3.6" \
+            ACK_BROKER_NAMESPACE="sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 \"ERL_FLAGS=-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4\""
+      - name: Exercise the frozen beta and candidate in both directions
+        env:
+          ALCHEMY_BETA_REVISION: a7b17a507e112633ceae30c480a4f33b238fb5619860eaef6bb8541e12838e59
+        run: |
+          beta_dir="$RUNNER_TEMP/alchemy-beta-baseline"
+          git fetch --depth=1 origin "$ALCHEMY_BETA_REVISION"
+          git worktree add --detach "$beta_dir" "$ALCHEMY_BETA_REVISION"
+          for product in ackcident blackbox synapse; do
+            (cd "$beta_dir/elixir/$product" && MIX_ENV=test mix deps.get --check-locked)
+          done
+          cargo build --manifest-path "$beta_dir/Cargo.toml" --locked --release -p ackcident -p paradox -p entropy
+          make -C "$beta_dir" build-ack-lab build-blackbox build-synapse
+          make test-m4-compat M4_BETA_ROOT="$beta_dir" \
+            M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --kill-child --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
+          make m4-evidence
+      - name: Archive the M4 integration evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: integration-evidence
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            dist/m4-acceptance.json
+            dist/m4-compatibility.json
+            dist/m4-regression.json
+            dist/m4-manifest.json
+            dist/syn-blackbox-adapter.json
       - name: Rebuild and verify test failure propagation
         if: github.event_name == 'workflow_dispatch' && inputs.reproduce
         run: |
