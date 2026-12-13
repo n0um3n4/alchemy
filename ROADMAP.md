@@ -140,7 +140,7 @@ Entry requires M4. Finish ACK-3, PAR-3, BBX-3, ENT-3 and SYN-3, including their 
 - [ ] **M5.4** As a new user, I can launch each server from its packaged distribution.
   - Have a second person reproduce the documented setup, validate signatures, run one real client workflow and uninstall without deleting owned evidence. Capture corrections in the same release.
 
-**Exit** Five candidate evidence bundles plus a suite report, reviewed against the same build identities. Any code fix produces a new candidate.
+**Exit** Five candidate evidence bundles plus a suite report, reviewed against the same build identities. Any code fix produces a new candidate. See the [M5 qualification evidence](docs/engineering/m5-evidence.md).
 
 ## M6 Release and operate Alchemy 1.0
 

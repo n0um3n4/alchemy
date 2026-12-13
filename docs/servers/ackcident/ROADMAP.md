@@ -57,6 +57,7 @@ Demonstrate reduction and export before leaving beta. Remove the unnecessary pre
   - The hosted soak completed 7,200.35 seconds and reconciled all 820 runs. Twenty controller restarts took 18 to 47 ms to reconcile, all interrupted cases with missing evidence required review, and the final audit found zero count mismatches, active leases, connections or remaining broker queues. The report SHA-256 is `068e9868763365e263089dd1dc13a7730d18de9773292a8c2d63bf3c6591902c`. [Hosted recovery evidence](https://github.com/n0um3n4/alchemy/actions/runs/49055623362)
 - [ ] **ACK-3.3** As a maintainer, I can withdraw a bad candidate without repeating an experiment.
   - Canary 50 runs in an isolated CI pool before broadening to a second pool. Drill the recovery steps below and rerun the eight-cell matrix using the previous signed build. Attach the redacted transcript and an independent review.
+  - The canary and the second-pool matrices passed against attested packages. The rollback preserved all 50 histories and traces and reconciled the interrupted run in 32 ms. The independent review is pending. [M5 recovery evidence](../../engineering/m5-evidence.md#recovery-and-rollback)
 
 ### Promotion and recovery
 
