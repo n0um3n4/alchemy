@@ -3,13 +3,14 @@
 import argparse
 import asyncio
 from contextlib import ExitStack
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
 from disposable_postgres import prepared_postgres, running_postgres
+from package_candidates import MANIFEST, check_package, checksum, package_manifest
 from test_m4_compat import commit
 from test_synapse import (EXECUTABLE, INPUTS, LEGACY, MODERN, PROJECT, ROOT, SUBMISSION, TOOLS,
                           call, check_tool_failure, initialize_tools, poll, read_result, start_probe)
@@ -19,7 +20,7 @@ from test_synapse_leases import hold, install_barrier, snapshot, until, waiting,
 SCOPE = "synapse_outage"
 OUTAGE_SECONDS = 60
 EXPECTED = [{"role": "count", "value": 2}, {"role": "discrepancy", "value": 1}]
-OUTPUT = Path("dist/syn-3-outage.json")
+MIGRATIONS = ("leases.sql", "effects.sql", "diagnostics.sql")
 
 
 def command(executable, mode, cluster):
@@ -57,11 +58,11 @@ async def baseline_run(cluster, cwd, baseline, request):
     return accepted["run_id"], original
 
 
-async def cut_database(cluster, database, cwd, requests, accepted, report):
+async def cut_database(executable, cluster, database, cwd, requests, accepted, report):
     install_barrier(cluster, "after_dispatch")
-    async with start_probe(command(EXECUTABLE, "stdio-queue", cluster), cwd) as frontend:
+    async with start_probe(command(executable, "stdio-queue", cluster), cwd) as frontend:
         meta = await initialize_tools(frontend, MODERN, TOOLS)
-        async with worker(cluster, cwd, SCOPE, capabilities=("--effects",)) as original:
+        async with worker(cluster, cwd, SCOPE, capabilities=("--effects",), executable=executable) as original:
             async with hold(cluster):
                 for number, args in enumerate(requests, 4):
                     result = await call(frontend, meta, number, "synapse_submit", args)
@@ -101,7 +102,7 @@ def drained(cluster, expected):
     return None
 
 
-async def recover(cluster, cwd, accepted, report):
+async def recover(executable, cluster, cwd, accepted, report):
     restored = monotonic()
     inspected = ledger(cluster)
     assert {key: row["run_id"] for key, row in inspected.items()} == accepted
@@ -112,7 +113,7 @@ async def recover(cluster, cwd, accepted, report):
     assert expired == "t" and inspected["in_flight"]["generation"] == 1
     assert dispatch(cluster, run) == report["before_outage"]["dispatch"]
     cluster.sql("DROP TRIGGER synapse_hold_phase ON synapse_tasks; DROP FUNCTION synapse_hold_phase();")
-    async with worker(cluster, cwd, SCOPE, capabilities=("--effects",)):
+    async with worker(cluster, cwd, SCOPE, capabilities=("--effects",), executable=executable):
         complete = await until(lambda: drained(cluster, len(accepted)), 300)
     recovered = dispatch(cluster, run)
     assert recovered == {**report["before_outage"]["dispatch"], "resolved": True}
@@ -156,16 +157,25 @@ async def rollback(cluster, cwd, baseline, requests, complete):
     return {"elapsed_ms": elapsed, "protocols": versions, "reconciled_keys": list(complete), "results": results}
 
 
-async def main(beta):
+def candidate(cwd, packages, report):
+    if packages is None:
+        report["source_commits"]["candidate"] = report["harness_commit"]
+        return EXECUTABLE, PROJECT / "priv"
+
+    manifest = package_manifest(packages)
+    installed = cwd / "synapse-candidate"
+    check_package(packages, manifest, "synapse", installed)
+    report["source_commits"]["candidate"] = manifest["source_commit"]
+    report["manifest_sha256"] = checksum(packages / MANIFEST)
+    report["archive_sha256"] = manifest["packages"]["synapse"]["sha256"]
+    return installed / "bin/synapse", installed / "priv"
+
+
+async def main(beta, packages, output):
     prior = beta / "elixir/synapse"
     baseline = prior / "synapse"
-    binaries = {}
-    for role, path in (("candidate", EXECUTABLE), ("baseline", baseline)):
-        with path.open("rb") as executable:
-            binaries[role] = file_digest(executable, "sha256").hexdigest()
-    report = {"source_commits": {"candidate": commit(ROOT), "baseline": commit(beta)},
-              "build_sha256": binaries, "passed": False}
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    report = {"source_commits": {"baseline": commit(beta)}, "harness_commit": commit(ROOT), "passed": False}
+    output.parent.mkdir(parents=True, exist_ok=True)
     old = {**SUBMISSION, "request_key": "preexisting"}
     requests = [
         {**SUBMISSION, "profile": "inventory_deduplicated", "request_key": "in_flight"},
@@ -175,29 +185,37 @@ async def main(beta):
         with prepared_postgres() as (cluster, data, log), ExitStack() as database, TemporaryDirectory(
                 prefix="alchemy-synapse-outage-") as directory:
             cwd = Path(directory)
+            executable, migrations = candidate(cwd, packages, report)
+            report["build_sha256"] = {"candidate": checksum(executable), "baseline": checksum(baseline)}
             database.enter_context(running_postgres(cluster, data, log))
             schema = (prior / "priv/submissions.sql").read_bytes()
             cluster.sql(schema.decode())
             report["baseline_schema_sha256"] = sha256(schema).hexdigest()
             report["postgresql"] = cluster.sql("SHOW server_version;", read_only=True)
             old_id, original = await baseline_run(cluster, cwd, baseline, old)
-            for name in ("leases.sql", "effects.sql", "diagnostics.sql"):
-                cluster.sql((PROJECT / "priv" / name).read_text(encoding="utf8"))
+            report["migration_sha256"] = {}
+            for name in MIGRATIONS:
+                migration = (migrations / name).read_bytes()
+                cluster.sql(migration.decode())
+                report["migration_sha256"][name] = sha256(migration).hexdigest()
             accepted = {old["request_key"]: old_id}
-            stopped = await cut_database(cluster, database, cwd, requests, accepted, report)
+            stopped = await cut_database(executable, cluster, database, cwd, requests, accepted, report)
             report["outage_ms"] = round((monotonic() - stopped) * 1000)
             assert report["outage_ms"] >= 60_000
             database.enter_context(running_postgres(cluster, data, log))
-            complete = await recover(cluster, cwd, accepted, report)
+            complete = await recover(executable, cluster, cwd, accepted, report)
             report["rollback"] = await rollback(cluster, cwd, baseline, [old, *requests], complete)
             assert report["rollback"]["results"]["preexisting"] == original
         report["passed"] = True
     finally:
-        OUTPUT.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+        output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     print("Synapse recovered the expired lease, preserved one effect and reconciled all five keys on the beta")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--beta-root", type=Path, required=True)
-    asyncio.run(main(parser.parse_args().beta_root.resolve()))
+    parser.add_argument("--packages", type=Path, help="directory of the verified candidate archives")
+    parser.add_argument("--output", type=Path, default=Path("dist/syn-3-outage.json"))
+    args = parser.parse_args()
+    asyncio.run(main(args.beta_root.resolve(), args.packages, args.output))

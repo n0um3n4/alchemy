@@ -43,4 +43,14 @@ python3 scripts/test_m5_storage_recovery.py --packages candidates \
 
 The report at `dist/m5-storage-recovery.json` records the tested manifest, the five executable digests and the recovery outcomes. The drill creates fresh mount and network namespaces and uses temporary data directories.
 
+Replay the Synapse database outage and rollback using the candidate archive and the built M4 beta checkout.
+
+```sh
+unshare --user --map-current-user --net --pid --fork --mount-proc --kill-child \
+  python3 scripts/test_synapse_outage.py --packages candidates \
+    --beta-root /path/to/built-beta --output dist/synapse-packaged-outage.json
+```
+
+The drill verifies the archive, launches its frontend and workers and applies its existing additive migrations to a disposable beta database. The report identifies the manifest, archive, executable and migration digests and reconciles the accepted keys after rolling back on both MCP revisions.
+
 Local builds use the pinned toolchains and locked dependencies. Run `make package-candidates` with a fresh output directory and `make test-candidate-packages` to verify and exercise those exact archives. The hosted attestation conveys build provenance. Review and release approval are recorded independently under the [production criteria](production.md). [Artifact attestation verification](https://cli.github.com/manual/gh_attestation_verify)
