@@ -13,7 +13,7 @@ from time import monotonic
 
 from jsonschema import Draft202012Validator
 
-from disposable_postgres import disposable_postgres
+from disposable_postgres import ADMIN, SERVER_ENV, disposable_postgres
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "probes"))
@@ -142,6 +142,46 @@ async def exercise(executable, cwd, lab, version):
             "wire": wire.events, "reconnect": replay_wire.events, "other_actor": other.events}
 
 
+async def exercise_backpressure(cwd, lab, version):
+    workspace = "modern_busy" if version == MODERN else "legacy_busy"
+    command = [EXECUTABLE, "stdio-queue", lab.socket, workspace, "actor", *INPUTS]
+    refused = {**SUBMISSION, "request_key": "would_overflow"}
+    async with start_probe(command, cwd) as wire:
+        meta = await initialize_tools(wire, version, TOOLS)
+        lock = await asyncio.create_subprocess_exec(
+            lab.binaries / "psql", "-XAtwq", "-U", ADMIN, "-h", lab.socket, "-d", "postgres",
+            "-v", "ON_ERROR_STOP=1", env=SERVER_ENV, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            lock.stdin.write(b"BEGIN; LOCK TABLE synapse_runs; SELECT 'held';\n")
+            await lock.stdin.drain()
+            assert await asyncio.wait_for(lock.stdout.readline(), 5) == b"held\n"
+            for number in range(4, 21):
+                await wire.send({"id": number, "method": "tools/call", "params": {
+                    **meta, "name": "synapse_submit", "arguments": refused if number == 20 else SUBMISSION,
+                }})
+            overflow = await wire.receive()
+            assert overflow["id"] == 20, overflow
+            correlation = await check_tool_failure(wire, overflow, "busy", "backoff")
+        finally:
+            _, errors = await asyncio.wait_for(lock.communicate(b"ROLLBACK;\n"), 5)
+            assert not errors and lock.returncode == 0, errors
+
+        replies = [await wire.receive() for _ in range(16)]
+        assert {reply["id"] for reply in replies} == set(range(4, 20))
+        original = {reply["result"]["structuredContent"]["run_id"] for reply in replies}
+        assert len(original) == 1 and all(not reply["result"]["isError"] for reply in replies)
+        keys = lab.sql("SELECT request_key FROM synapse_runs WHERE workspace_id = :'workspace';",
+                       variables=(("workspace", workspace),), read_only=True)
+        assert keys == SUBMISSION["request_key"], keys
+        retried = await call(wire, meta, 21, "synapse_submit", refused)
+        assert retried["state"] == "queued" and retried["run_id"] not in original
+        assert await wire.finish() == (b"", b"")
+    return {"protocol_version": version, "capacity": 16, "correlation_id": correlation,
+            "refused_request_retried": retried, "wire": wire.events}
+
+
 def exunit(lab):
     process = subprocess.run(
         ["mix", "test", "--warnings-as-errors"], cwd=PROJECT, text=True, capture_output=True,
@@ -170,9 +210,11 @@ async def main(output):
         prepare(db)
         version = db.sql("SHOW server_version;", read_only=True)
         cases = [await exercise(EXECUTABLE, Path(directory), db, protocol) for protocol in (MODERN, LEGACY)]
+        backpressure = [await exercise_backpressure(Path(directory), db, protocol) for protocol in (MODERN, LEGACY)]
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps({"postgresql": version, "cancellation": race, "cases": cases},
+        output.write_text(json.dumps({"postgresql": version, "cancellation": race, "cases": cases,
+                                      "transport_backpressure": backpressure},
                                      indent=2) + "\n", encoding="utf8")
     print("Synapse: durable replay, scoped status and ordered results passed on both MCP revisions")
 

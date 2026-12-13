@@ -1,7 +1,9 @@
 defmodule Alchemy.MCP.Stdio do
   @moduledoc false
 
+  alias Alchemy.MCP.Tools
   alias Anubis.MCP.{Error, Message}
+  alias Anubis.Server.Response
   alias Anubis.Server.Session
 
   require Message
@@ -100,7 +102,7 @@ defmodule Alchemy.MCP.Stdio do
         {requests, pending}
 
       map_size(pending) >= @max_pending ->
-        send_error(port, id, :internal_error)
+        refuse_admission(port, message)
         {requests, pending}
 
       true ->
@@ -142,6 +144,19 @@ defmodule Alchemy.MCP.Stdio do
   defp send_reply(_port, _id, {:ok, nil}), do: :ok
   defp send_reply(port, _id, {:ok, response}), do: Port.command(port, [response, "\n"])
   defp send_reply(port, id, {:error, _}), do: send_error(port, id, :internal_error)
+
+  defp refuse_admission(port, %{
+         "id" => id,
+         "method" => "tools/call",
+         "params" => %{"name" => name}
+       })
+       when is_binary(name) do
+    result = :busy |> Tools.failure() |> Response.to_protocol()
+    {:ok, response} = Message.encode_response(%{"result" => result}, id)
+    Port.command(port, response)
+  end
+
+  defp refuse_admission(port, %{"id" => id}), do: send_error(port, id, :internal_error)
 
   defp send_error(port, id, reason) do
     response = reason |> Error.protocol() |> Error.build_json_rpc(id) |> JSON.encode!()

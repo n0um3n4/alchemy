@@ -42,11 +42,15 @@ defmodule Alchemy.MCP.Tools do
   end
 
   def reply({:error, code}, frame) do
+    {:reply, failure(code), frame}
+  end
+
+  def failure(code) do
     correlation = :crypto.strong_rand_bytes(16)
     {:ok, body} = ToolFailure.body(code, correlation)
     _ = ToolFailure.write_event(:stderr, code, correlation)
     response = Response.structured(Response.tool(), body)
-    {:reply, %{response | isError: true}, frame}
+    %{response | isError: true}
   end
 
   defp decoded(value), do: {:ok, value}
