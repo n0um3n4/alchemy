@@ -62,7 +62,9 @@ async def run_cases(wire, meta, state, cases, number, report, stage, cluster):
         for first in range(0, len(plan), CONCURRENCY):
             group = plan[first:first + CONCURRENCY]
             tagged = [{**case, "key": f"{stage}_{backend}_{case['key']}"} for case in group]
-            number, samples, active = await measure_wave(wire, meta, state, tagged, backend, number)
+            number, samples, active = await measure_wave(
+                wire, meta, state, tagged, backend, number, backoffs=report["documented_backoffs"],
+            )
             report["cases"].extend({**sample, "backend": backend, "group": stage} for sample in samples)
             failures = [sample for sample in samples
                         if sample["state"] != "completed" or sample["elapsed_ms"] > 30_000]
@@ -133,7 +135,8 @@ async def rehearse(work, cluster, broker, report, args):
 
 def run(args, work, cluster, broker):
     report = {"harness_commit": commit(ROOT), "stage": args.stage, "pool": args.pool,
-              "runner": runner_configuration(), "passed": False, "cases": [], "restarts": []}
+              "runner": runner_configuration(), "passed": False, "cases": [], "restarts": [],
+              "documented_backoffs": []}
     try:
         report["candidate"] = package(args.candidate_packages, work / "candidate")
         if args.stage == "rollback":

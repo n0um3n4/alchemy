@@ -20,7 +20,8 @@ from disposable_rabbitmq import disposable_rabbitmq, verify_namespace
 from qualification_runner import runner_configuration
 from test_ack_beta import BOUNDARIES
 from test_ack_limits import active, resident_peak
-from test_ackcident import LAB, MODERN, ROOT, TOOLS, initialize_tools, start_probe, success
+from test_ackcident import (LAB, MODERN, ROOT, TOOLS, check_tool_failure, checked_success,
+                            initialize_tools, start_probe)
 
 
 ACK = ROOT / "target/release/ackcident"
@@ -29,12 +30,25 @@ CONCURRENCY = 4
 TERMINAL = {"completed", "failed", "cancelled"}
 
 
-async def measure_wave(wire, meta, state, cases, backend, request):
+async def measure_wave(wire, meta, state, cases, backend, request, *, backoffs=None):
+    async def exchange(name, arguments):
+        nonlocal request
+        for attempt in range(5):
+            request += 1
+            response = await wire.request(request, "tools/call", {**meta, "name": name, "arguments": arguments})
+            if backoffs is None or not response["result"]["isError"]:
+                return checked_success(name, response["result"])
+            correlation = await check_tool_failure(wire, response, "busy", "backoff")
+            backoffs.append({"tool": name, "arguments": arguments, "correlation_id": correlation,
+                             "attempt": attempt + 1})
+            if attempt < 4:
+                await asyncio.sleep(0.05)
+        raise AssertionError(f"{name} remained busy after five attempts")
+
     pending = {}
     for case in cases:
-        request += 1
         started = monotonic()
-        accepted = await success(wire, meta, request, "ackcident_run", {
+        accepted = await exchange("ackcident_run", {
             "scenario": case["scenario"], "variant": case["variant"], "backend": backend,
             "seed": case["seed"], "request_key": case["key"],
         })
@@ -47,8 +61,7 @@ async def measure_wave(wire, meta, state, cases, backend, request):
     deadline = monotonic() + 35
     while pending and monotonic() < deadline:
         for run_id, (case, started) in list(pending.items()):
-            request += 1
-            status = await success(wire, meta, request, "ackcident_status", {"run_id": run_id})
+            status = await exchange("ackcident_status", {"run_id": run_id})
             if status["state"] in TERMINAL:
                 results.append({**case, **status, "elapsed_ms": round((monotonic() - started) * 1000)})
                 pending.pop(run_id)
