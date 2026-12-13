@@ -1,5 +1,11 @@
 name: ACKcident reference workload
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      soak:
+        description: Run the two-hour controller restart workload
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -8,7 +14,7 @@ jobs:
   workload:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.soak && 150 || 30 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -36,6 +42,7 @@ jobs:
           printf '%s  %s\n' aa0ff5de9ff0136dc42eba21dc3a973cc3b286437cdba0f45556e890509c1614 "$broker_archive" | sha256sum --check
           tar -xf "$broker_archive" -C "$RUNNER_TEMP"
       - name: Run four slots under the reference memory limit
+        if: ${{ !inputs.soak }}
         run: |
           sudo -n systemd-run --quiet --wait --pipe --collect \
             --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
@@ -45,10 +52,18 @@ jobs:
             python3 scripts/bench_ack_qualification.py --reference-runner \
             --rabbitmq-root "$RUNNER_TEMP/rabbitmq_server-4.3.6" \
             --namespace "sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 'ERL_FLAGS=-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'"
+      - name: Soak both backends across controller restarts
+        if: inputs.soak
+        env:
+          ERL_FLAGS: '-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 scripts/test_ack_soak.py --rabbitmq-root "$RUNNER_TEMP/rabbitmq_server-4.3.6" \
+            --namespace "sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 'ERL_FLAGS=-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'"
       - name: Archive timings and failures
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ack-reference-workload
+          name: ${{ inputs.soak && 'ack-restart-soak' || 'ack-reference-workload' }}
           path: dist/ack-3-*.json
           retention-days: 30

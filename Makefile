@@ -89,6 +89,11 @@ bench-ack-qualification: build-ack-lab ## Measure ACKcident at four active runs 
 	cargo build --locked --release -p ackcident
 	$(PYTHON) scripts/bench_ack_qualification.py --rabbitmq-root "$(ACK_RABBITMQ_ROOT)" --namespace '$(ACK_BROKER_NAMESPACE)' --per-cell "$(ACK_TRIALS_PER_CELL)"
 
+.PHONY: test-ack-soak
+test-ack-soak: build-ack-lab ## Run the two-hour controller recovery workload
+	cargo build --locked --release -p ackcident
+	$(PYTHON) scripts/test_ack_soak.py --rabbitmq-root "$(ACK_RABBITMQ_ROOT)" --namespace '$(ACK_BROKER_NAMESPACE)' $(ACK_SOAK_FLAGS)
+
 test-ack-control: build-ack-lab ## Exercise ACKcident cancellation and ownership recovery
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ack_control.py --output dist/ack-2-control.json
