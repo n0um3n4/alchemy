@@ -31,7 +31,7 @@ class Cluster:
 
 
 @contextmanager
-def disposable_postgres():
+def prepared_postgres():
     binaries = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
     with TemporaryDirectory(prefix="alchemy-pg-", dir="/tmp") as name, TemporaryFile() as log:
         directory = Path(name)
@@ -43,30 +43,40 @@ def disposable_postgres():
              "--auth-host=reject", "--no-locale", "--encoding=UTF8"],
             env=SERVER_ENV, stdout=log, stderr=subprocess.STDOUT, timeout=20, check=True,
         )
-        cluster = Cluster(binaries, socket)
-        with subprocess.Popen(
-            [binaries / "postgres", "-D", data, "-c", "listen_addresses=",
-             "-c", f"unix_socket_directories={socket}", "-c", "unix_socket_permissions=0700"],
-            env=SERVER_ENV, stdout=log, stderr=subprocess.STDOUT,
-        ) as server:
-            try:
-                deadline = monotonic() + 10
-                while server.poll() is None and monotonic() < deadline:
-                    probe = subprocess.run(
-                        [binaries / "pg_isready", "-h", socket, "-U", ADMIN, "-d", "postgres", "-q"],
-                        env=SERVER_ENV, timeout=2,
-                    )
-                    if probe.returncode == 0:
-                        break
-                    sleep(0.05)
-                else:
-                    raise RuntimeError("Disposable PostgreSQL did not become ready")
-                yield cluster
-            finally:
-                if server.poll() is None:
-                    server.send_signal(signal.SIGINT)
-                    try:
-                        server.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        server.kill()
-                        server.wait(timeout=5)
+        yield Cluster(binaries, socket), data, log
+
+
+@contextmanager
+def running_postgres(cluster, data, log):
+    with subprocess.Popen(
+        [cluster.binaries / "postgres", "-D", data, "-c", "listen_addresses=",
+         "-c", f"unix_socket_directories={cluster.socket}", "-c", "unix_socket_permissions=0700"],
+        env=SERVER_ENV, stdout=log, stderr=subprocess.STDOUT,
+    ) as server:
+        try:
+            deadline = monotonic() + 10
+            while server.poll() is None and monotonic() < deadline:
+                probe = subprocess.run(
+                    [cluster.binaries / "pg_isready", "-h", cluster.socket, "-U", ADMIN,
+                     "-d", "postgres", "-q"], env=SERVER_ENV, timeout=2,
+                )
+                if probe.returncode == 0:
+                    break
+                sleep(0.05)
+            else:
+                raise RuntimeError("Disposable PostgreSQL did not become ready")
+            yield cluster
+        finally:
+            if server.poll() is None:
+                server.send_signal(signal.SIGINT)
+                try:
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=5)
+
+
+@contextmanager
+def disposable_postgres():
+    with prepared_postgres() as (cluster, data, log), running_postgres(cluster, data, log):
+        yield cluster

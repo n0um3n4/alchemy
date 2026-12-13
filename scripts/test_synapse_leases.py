@@ -79,8 +79,9 @@ def snapshot(cluster, run):
 
 
 @asynccontextmanager
-async def worker(cluster, cwd, workspace):
-    async with start_probe([EXECUTABLE, "worker", cluster.socket, workspace, "actor", *INPUTS], cwd) as wire:
+async def worker(cluster, cwd, workspace, *, capabilities=()):
+    command = [EXECUTABLE, "worker", cluster.socket, workspace, "actor", *capabilities, *INPUTS]
+    async with start_probe(command, cwd) as wire:
         line = await asyncio.wait_for(wire.process.stdout.readline(), 8)
         assert line == b'{"worker":"ready"}\n', line
         yield wire

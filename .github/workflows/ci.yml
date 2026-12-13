@@ -152,6 +152,10 @@ jobs:
           make m4-evidence
       - name: Shadow Paradox against the frozen beta
         run: make test-paradox-shadow M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline"
+      - name: Recover Synapse after a database outage and restore the frozen beta
+        run: |
+          make test-synapse-outage M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline" \
+            M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --kill-child --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
       - name: Verify scoped Blackbox delegation on the recorded live traces
         run: |
           make test-m5-delegation M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --kill-child --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
@@ -169,6 +173,7 @@ jobs:
             dist/m4-manifest.json
             dist/m5-delegation.json
             dist/par-3-shadow*.json
+            dist/syn-3-outage.json
             dist/syn-blackbox-adapter.json
       - name: Rebuild and verify test failure propagation
         if: github.event_name == 'workflow_dispatch' && inputs.reproduce

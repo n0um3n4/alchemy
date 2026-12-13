@@ -177,6 +177,10 @@ test-synapse: build-synapse ## Exercise Synapse admission, workflow scheduling a
 test-synapse-leases: build-synapse ## Recover workers killed around durable scheduling boundaries
 	$(PYTHON) scripts/test_synapse_leases.py
 
+.PHONY: test-synapse-outage
+test-synapse-outage: build-synapse ## Recover a minute-long database outage and restore the frozen beta
+	$(M2_PROCESS_SANDBOX) $(PYTHON) scripts/test_synapse_outage.py --beta-root "$(M4_BETA_ROOT)"
+
 .PHONY: test-synapse-effects
 test-synapse-effects: build-synapse ## Probe before- and after-effect timeouts in the isolated destination
 	$(PYTHON) scripts/test_synapse_effects.py
