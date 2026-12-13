@@ -155,8 +155,11 @@ jobs:
       - name: Restore a sealed Blackbox case after a faulty rule canary
         run: |
           fixture_mix_home="$(elixir -e 'IO.write(Mix.Utils.mix_home())')"
-          make test-blackbox-rollback M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline" \
-            BBX_NETWORK_SANDBOX="sudo -n unshare --net --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\" MIX_ENV=test MIX_HOME=\"$fixture_mix_home\""
+          sudo -n systemd-run --quiet --wait --pipe --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
+            --property=PrivateNetwork=yes \
+            /usr/bin/env PATH="$PATH" LC_ALL=C.UTF-8 ERL_FLAGS="-no_dot_erlang +fnu" MIX_HOME="$fixture_mix_home" \
+            make test-blackbox-rollback M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline" BBX_NETWORK_SANDBOX=
       - name: Recover Synapse after a database outage and restore the frozen beta
         run: |
           make test-synapse-outage M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline" \
