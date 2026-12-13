@@ -150,10 +150,13 @@ jobs:
           make test-m4-compat M4_BETA_ROOT="$beta_dir" \
             M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --kill-child --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
           make m4-evidence
+      - name: Shadow Paradox against the frozen beta
+        run: make test-paradox-shadow M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline"
       - name: Verify scoped Blackbox delegation on the recorded live traces
         run: |
           make test-m5-delegation M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --kill-child --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
       - name: Archive the M4 integration evidence
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: integration-evidence
@@ -165,6 +168,7 @@ jobs:
             dist/m4-regression.json
             dist/m4-manifest.json
             dist/m5-delegation.json
+            dist/par-3-shadow*.json
             dist/syn-blackbox-adapter.json
       - name: Rebuild and verify test failure propagation
         if: github.event_name == 'workflow_dispatch' && inputs.reproduce

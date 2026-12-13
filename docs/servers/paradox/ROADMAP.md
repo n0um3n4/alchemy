@@ -48,6 +48,7 @@ Run `make test-paradox-beta` for the 10,000-history oracle comparison and nine-c
   - Fuzz parsing and state transitions for at least one CPU-hour each. Soak at the concurrency ceiling for two hours with 10% cancelled requests. Require zero crashes, leaked execution permits, partial publications or incorrect conclusive results. Restart during publication and verify atomic visibility.
 - [ ] **PAR-3.3** As a CI owner, I can roll out a checker without silently changing merge decisions.
   - Shadow the previous approved checker for 1,000 synthetic checks. For the first release, use the independent oracle on small cases and reviewed expected results on larger fixtures. Require zero unexplained changes and a successful rollback drill before enforcing decisions.
+  - `make test-paradox-shadow M4_BETA_ROOT=/path/to/built-beta` compares both checkers against 960 independently enumerated histories and 40 cases at the operation limits. It revokes access to the screened result and verifies a new result on the frozen beta using the same history. See `dist/par-3-shadow.json` for per-case results, build digests and the rollback timeline.
 
 ### Promotion and recovery
 

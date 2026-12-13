@@ -116,6 +116,11 @@ test-paradox-beta: ## Compare bounded register search with an independent oracle
 	cargo build --locked -p paradox
 	$(PYTHON) scripts/test_paradox_beta.py
 
+.PHONY: test-paradox-shadow
+test-paradox-shadow: ## Shadow the optimized checker and rehearse rollback against the built beta
+	cargo build --locked --release -p paradox
+	$(PYTHON) scripts/test_paradox_shadow.py --beta-root "$(M4_BETA_ROOT)"
+
 test-ack-par: build-ack-lab ## Verify the live ACKcident and Paradox handoff
 	cargo build --locked -p ackcident -p paradox
 	$(PYTHON) scripts/test_paradox.py --live --output dist
