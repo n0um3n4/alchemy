@@ -254,6 +254,10 @@ test-synapse-model: build-synapse ## Verify the pinned model, cancellation, and 
 test-synapse-blackbox: build-synapse build-blackbox ## Exercise the scoped Blackbox MCP adapter and its denial cases
 	$(PYTHON) scripts/test_synapse_blackbox.py
 
+.PHONY: test-synapse-capacity
+test-synapse-capacity: build-synapse ## Rehearse the scheduler load with three disposable local workers
+	$(M2_PROCESS_SANDBOX) $(PYTHON) scripts/test_synapse_capacity.py
+
 .PHONY: test-m3-upgrade
 test-m3-upgrade: build-ack-lab build-blackbox build-synapse ## Restore disposable M2 stores and verify beta readers
 	cargo build --locked -p ackcident -p paradox

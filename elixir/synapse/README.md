@@ -54,6 +54,8 @@ The three-process beta test uses one private, socket-only PostgreSQL instance on
 
 The eight-slot test holds the model doubles open, verifies that a ninth workflow stays queued, and drains all eight active claims. Replacement workers finish all nine with one terminal result each. This uses the same socket-only disposable PostgreSQL setup.
 
+Use `make test-synapse-capacity` on Linux with at least six available CPUs to rehearse the load. The harness uses three local worker processes with eight slots each and enables `--scheduler-fixture inventory_scheduler_sample` on those workers and their queue frontend. The registered fixture sends a 2 KiB synthetic input through four 100 ms model doubles per workflow. It sustains 20 submissions per second for 40 seconds and stops and restarts one worker. The report at `dist/syn-3-capacity-rehearsal.json` records every admission and dispatch, per-worker peak memory and the leases recovered after the stop. The reference qualification uses longer trials on the separate hosts specified in the [capacity plan](../../docs/servers/synapse/RFC.md#capacity-and-release-rehearsal).
+
 For an existing lab, drain the older processes and apply `priv/leases.sql` as the database owner before starting the beta. Fresh lab installs include the columns in `priv/submissions.sql`. Preserve the database when rolling back, stop the beta workers, and drain their leases before restarting the earlier compatible executable.
 
 ## Synthetic destination timeouts
