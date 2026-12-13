@@ -18,13 +18,14 @@ use std::{
     fs,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Semaphore;
 
 mod strict_input;
 
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
+const CALL_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_SUMMARY_BYTES: usize = 16 * 1024;
 pub const SUPPORTED_VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
@@ -217,22 +218,33 @@ where
         };
         let dispatch = Arc::clone(&self.dispatch);
         let cancellation = context.ct.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
+        let task = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            if cancellation.is_cancelled() {
+            let cancelled =
+                || cancellation.is_cancelled() || tokio::time::Instant::now() >= deadline;
+            if cancelled() {
                 return Err(FailureCode::Cancelled);
             }
             dispatch(
                 &request.name,
                 request.arguments.unwrap_or_default(),
-                &|| cancellation.is_cancelled(),
+                &cancelled,
             )
-        })
-        .await
-        .unwrap_or(Err(FailureCode::Internal));
+        });
+        // The blocking operation retains its permit and observes the same deadline.
+        let result = tokio::time::timeout_at(deadline, task).await;
         if context.ct.is_cancelled() {
             return Ok(CallToolResult::error(Vec::new()).into());
         }
+        let result = match result {
+            Ok(Ok(Err(FailureCode::Cancelled))) if tokio::time::Instant::now() >= deadline => {
+                Err(FailureCode::Deadline)
+            }
+            Ok(Ok(value)) => value,
+            Ok(Err(_)) => Err(FailureCode::Internal),
+            Err(_) => Err(FailureCode::Deadline),
+        };
         match result {
             Ok(value)
                 if serde_json::to_vec(&value).is_ok_and(|body| body.len() <= MAX_SUMMARY_BYTES) =>

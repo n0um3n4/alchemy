@@ -6,6 +6,7 @@ defmodule Alchemy.Blackbox.Store do
   @ttl 24 * 60 * 60
   @bytes 32 * 1024
   @capacity 64
+  @lock_ms 750
 
   def open(directory, workspace) do
     with true <- Artifact.valid_id?(workspace),
@@ -27,6 +28,7 @@ defmodule Alchemy.Blackbox.Store do
            """) do
       {:ok, store}
     else
+      {:error, :deadline} = deadline -> deadline
       _ -> {:error, :unavailable_reference}
     end
   end
@@ -60,6 +62,7 @@ defmodule Alchemy.Blackbox.Store do
          {:ok, value} <- Artifact.decode(bytes) do
       {:ok, value}
     else
+      {:error, :deadline} = deadline -> deadline
       _ -> {:error, :unavailable_reference}
     end
   end
@@ -84,6 +87,7 @@ defmodule Alchemy.Blackbox.Store do
     case query(store, sql) do
       {:ok, [%{"id" => ^id}]} -> :ok
       {:ok, []} -> {:error, :conflict}
+      {:error, :deadline} = deadline -> deadline
       _ -> {:error, :internal}
     end
   end
@@ -95,12 +99,30 @@ defmodule Alchemy.Blackbox.Store do
   defp query(store, statement) do
     case System.cmd(
            store.sqlite,
-           ["-batch", "-bail", "-safe", "-json", "-init", "/dev/null", store.path, statement],
+           [
+             "-batch",
+             "-bail",
+             "-safe",
+             "-json",
+             "-init",
+             "/dev/null",
+             "-cmd",
+             ".timeout #{@lock_ms}",
+             store.path,
+             statement
+           ],
            stderr_to_stdout: true
          ) do
-      {"", 0} -> {:ok, []}
-      {rows, 0} -> JSON.decode(rows)
-      _ -> {:error, :storage}
+      {"", 0} ->
+        {:ok, []}
+
+      {rows, 0} ->
+        JSON.decode(rows)
+
+      {error, _} ->
+        if String.contains?(error, "database is locked (5)"),
+          do: {:error, :deadline},
+          else: {:error, :storage}
     end
   end
 end

@@ -4,7 +4,7 @@ defmodule Alchemy.Synapse.Ledger do
   alias Alchemy.{AgentRun, Artifact}
 
   @live ~w(queued running)
-  @diagnostic_events ~w(admitted claimed lease_reclaimed budget_wait retry_scheduled dispatched completed succeeded failed cancelled needs_review)
+  @diagnostic_events ~w(admitted claimed lease_reclaimed budget_wait retry_scheduled dispatched completed succeeded failed cancelled needs_review deadline)
   @event_limit 128
   @timeout 3_000
   @claim """
@@ -420,8 +420,10 @@ defmodule Alchemy.Synapse.Ledger do
       ORDER BY deadline_at LIMIT 4 FOR UPDATE SKIP LOCKED
       """
 
-      for [id] <- rows(tx, statement, [workspace, actor]),
-          do: terminal(tx, id, decision(tx, id, "failed"))
+      for [id] <- rows(tx, statement, [workspace, actor]) do
+        event(tx, id, "deadline")
+        terminal(tx, id, decision(tx, id, "failed"))
+      end
 
       :ok
     end)

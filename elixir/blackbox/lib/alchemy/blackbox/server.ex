@@ -60,6 +60,7 @@ defmodule Alchemy.Blackbox.Server do
          event when is_map(event) <- Enum.find(trace["events"], &(&1["seq"] == seq)) do
       {:ok, Map.put(event, "source_id", source)}
     else
+      {:error, :deadline} = deadline -> deadline
       _ -> {:error, :unavailable_reference}
     end
   end
@@ -120,6 +121,7 @@ defmodule Alchemy.Blackbox.Server do
       {:ok, Enum.map(findings, &Map.take(&1, ["rule", "evidence"])),
        TraceSnapshot.manifest(snapshot)}
     else
+      {:error, :deadline} = deadline -> deadline
       _ -> {:error, :unavailable_reference}
     end
   end
