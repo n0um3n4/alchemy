@@ -44,8 +44,9 @@ Integrate with ACKcident and the optional Synapse adapter at M4. Complete the fo
 - [x] **BBX-3.2** As a reviewer, I can evaluate the accuracy of each rule.
   - Publish the held-out labels, per-rule confusion matrices, abstention counts and contradictions. Require every RFC accuracy and evidence threshold to pass independently.
   - `make test-blackbox-accuracy` checks the four rules against the frozen held-out corpus. Both isolated runs scored every case correctly, abstained on all 200 ambiguous cases and resolved all 4,370 evidence references. [Labels and matrices](../../../elixir/blackbox/README.md#held-out-accuracy)
-- [ ] **BBX-3.3** As a platform operator, I can plan capacity for large offline investigations.
+- [x] **BBX-3.3** As a platform operator, I can plan capacity for large offline investigations.
   - Publish three cold-ingestion trials and the concurrent query benchmark under the RFC resource limits. Include OS memory measurements, disk usage and a rejected oversized input.
+  - Three hosted imports of the 256 MiB source finished in 4.97 to 6.18 seconds. Eight readers verified all 12,000 pages at 6.72 ms p95. Peak reader RSS was 675,144 KiB, temporary index space stayed below 65 MiB and the oversized file left no staged index. [Capacity measurements](../../../elixir/blackbox/README.md#large-offline-otlp-cases)
 - [x] **BBX-3.4** As a release engineer, I can replace a bad rule set without losing a case.
   - Deploy the candidate alongside the prior version, inject an incorrect finding and perform the documented rollback. Attach the evidence diff, recovery time, previous report digest and cleanup audit.
   - `make test-blackbox-rollback M4_BETA_ROOT=/path/to/built-beta` detects an erroneous duplicate claim about two different orders and restores both sealed reports on the frozen beta. [Rollback evidence](../../../elixir/blackbox/README.md#rule-canary-and-rollback)
