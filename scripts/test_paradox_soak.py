@@ -21,7 +21,7 @@ from bench_paradox_qualification import (EXE, MODERN, ROOT, SEED, TOOLS, durable
 from qualification_runner import runner_configuration
 from test_ack_limits import resident_peak
 from test_m4_compat import commit
-from test_paradox import call
+from test_paradox import call, check_tool_failure
 
 
 TARGET = 7_200
@@ -68,6 +68,34 @@ async def cancellation_wave(wire, meta, first, cancelled, retained):
     return answers
 
 
+async def drain_slots(wire, meta, number, verdict):
+    """Wait for cancelled work to release admission using read-only observations."""
+    started = monotonic()
+    deadline = started + 1
+    refused = 0
+    while monotonic() < deadline:
+        expected = set(range(number, number + SLOTS))
+        for request in sorted(expected):
+            await wire.send({"id": request, "method": "tools/call", "params": {
+                **meta, "name": "paradox_explain", "arguments": {"verdict_id": verdict},
+            }})
+        busy = 0
+        for _ in expected.copy():
+            reply = await wire.receive()
+            expected.remove(reply["id"])
+            if reply["result"]["isError"]:
+                await check_tool_failure(wire, reply, "busy", "backoff")
+                busy += 1
+            else:
+                assert reply["result"]["structuredContent"]["verdict_id"] == verdict
+        refused += busy
+        if not busy:
+            return {"elapsed_ms": (monotonic() - started) * 1_000, "transient_busy": refused}
+        number += SLOTS
+        await asyncio.sleep(0.004)
+    raise AssertionError(f"Checker admission stayed full after cancellation ({refused} refused probes)")
+
+
 async def segment(work, duration_left, build, sequence, smoke):
     rng = random.Random(SEED + sequence)
     plan = [generate(number, rng) for generate in (reservation, register, overlap) for number in range(2)]
@@ -77,20 +105,24 @@ async def segment(work, duration_left, build, sequence, smoke):
         state = cwd / "store"
         load(cwd, state, [*plan, *cancelled])
         results = []
+        drains = []
         async with start_probe([EXE, "stdio", state, "lab"], cwd) as wire:
             meta = await initialize_tools(wire, MODERN, TOOLS)
             started = monotonic()
             blocks = 0
-            limit = 2 if smoke else MAX_BLOCKS_PER_STORE
-            while blocks < limit and (not blocks or monotonic() - started < duration_left):
+            limit = 12 if smoke else MAX_BLOCKS_PER_STORE
+            while blocks < limit and (smoke or not blocks or monotonic() - started < duration_left):
                 first = 10 + blocks * CALLS_PER_BLOCK
                 for slot in range(4):
                     base = (blocks + slot) % len(plan)
                     cases = [plan[(base + index) % len(plan)] for index in range(SLOTS)]
                     results.extend(await wave(wire, meta, cases, first + slot * SLOTS))
                 results.extend(await cancellation_wave(wire, meta, first + 16, cancelled, plan[:2]))
+                wrong = [sample for sample in results[-18:] if not sample["correct"]]
+                assert not wrong, {"segment": sequence, "block": blocks, "unexpected": wrong}
+                drains.append(await drain_slots(wire, meta, 100_000 + blocks * 2_048,
+                                               results[-1]["observed"]["verdict_id"]))
                 wire.events.clear()
-                assert all(sample["correct"] for sample in results[-18:])
                 blocks += 1
             elapsed = monotonic() - started
             memory = resident_peak(wire.process.pid)
@@ -104,7 +136,7 @@ async def segment(work, duration_left, build, sequence, smoke):
         verdict_digest = sha256("".join(row["artifact_sha256"] for row in results).encode()).hexdigest()
         return {"seconds": elapsed, "calls": blocks * CALLS_PER_BLOCK, "cancelled": blocks * CANCELS_PER_BLOCK,
                 "uncancelled": len(results), "peak_rss_kib": memory, "stored_rows": counts,
-                "verdict_sha256": verdict_digest, "verdicts": dict(Counter(row["observed"]["verdict"] for row in results))}
+                "cancellation_drains": drains, "verdict_sha256": verdict_digest, "verdicts": dict(Counter(row["observed"]["verdict"] for row in results))}
 
 
 async def recovered(cwd, state):
