@@ -1,0 +1,77 @@
+name: Alchemy candidate packages
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: '27.3.4.21'
+          elixir-version: '1.18.4'
+          version-type: strict
+      - name: Install locked build tools and disposable lab dependencies
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --component rustfmt,clippy
+          sudo apt-get update
+          sudo apt-get install -y postgresql sqlite3
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements-dev.txt
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+          for product in ackcident blackbox synapse; do
+            (cd "elixir/$product" && MIX_ENV=test mix deps.get --check-locked)
+          done
+      - name: Assemble and exercise the five exact packages
+        run: |
+          make package-candidates
+          jq -e --arg commit "$GITHUB_SHA" '.source_commit == $commit' dist/candidates/candidate-manifest.json
+          make test-candidate-packages \
+            M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --kill-child --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
+      - name: Archive candidate packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: candidate-packages
+          path: dist/candidates/*
+          if-no-files-found: error
+          retention-days: 30
+      - name: Archive installation evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: candidate-installation
+          path: dist/candidate-installs/*.json
+          retention-days: 30
+
+  attest:
+    if: github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: candidate-packages
+          path: candidates
+      - name: Attest the manifest of the tested packages
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: candidates/candidate-manifest.json
+      - name: Verify the workflow identity and frozen source digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify candidates/candidate-manifest.json --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/candidate-packages.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
