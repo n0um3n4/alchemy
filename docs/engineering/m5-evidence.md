@@ -39,6 +39,8 @@ The package set at `b93e969c95e491d7f59434afb0ef2c1a8a77bdbcd690c57f5c98affc010a
 
 OSV matched six advisories on Mint 1.11.0 in the earlier archives. After updating the three Elixir locks to Mint 1.12.0, the `b93e969` scan queried 108 published versions and returned zero matches. RustSec reported zero vulnerabilities and warnings for the matching Cargo lockfile. Gitleaks scanned 212 commits through `b93e969` and found zero potential leaks. The manifest, scan outputs and verified provenance are archived under `dist/packages-49084435071/` and `dist/m5-gitleaks-b93e969.json`. [Mint release notes](https://github.com/elixir-mint/mint/releases/tag/v1.12.0) · [Repeatable advisory scan](../operations/candidate-packages.md)
 
+The five packaged SBOMs include all versions resolved by the combined Rust release build and the pinned Hex locks. Every listed dependency has a license declaration, and the Hex checksums match the locks. The Rust SBOMs also include eight entries from the broader workspace resolution. The advisory scan covered every distinct version in the five SBOMs. The comparison report `dist/m5-recovery-b93e969/sbom-lock-comparison.json` has SHA-256 `4dc0fb28adf21eb2f042807f0d18b862be1a5c69a2ec33769814612248f2957b`.
+
 The suite checks exercise both MCP revisions, scoped artifact reads, redacted fixture diagnostics and explicit adapter revocation. The attested Blackbox and Synapse executables also passed direct and delegated reads of the M4 traces, a missing-event control, disabled and revoked grants, and downstream schema rejection. The tests observed zero model dispatches. The packaged delegation report `dist/m5-delegation-b93e969-packaged.json` has SHA-256 `7450625fd58070e1cada1c0bf97e3708f7339c0af89e38c9841cc7200ac85158`. M5.2 still requires the independent threat and privilege review. M5.4 requires a second person to repeat the installation and removal steps and verify the package signatures. [M4 input evidence](m4-evidence.md) · [Installation and attestation instructions](../operations/candidate-packages.md)
 
 ## Recovery and rollback
@@ -57,4 +59,14 @@ ACKcident's first `1d319f4` to `59e74df` matrix attempt reached the retained-run
 | Entropy | Compared 40 verified edges and 20 unresolved references with the pinned parser. Quarantined the incompatible generation and restored the full reference graph in 5.14 seconds. [Hosted parser rollback](https://github.com/n0um3n4/alchemy/actions/runs/49073418495) |
 | Synapse | Restored a disposable database after a 60-second outage, reconciled five request keys and verified compatible reads on the restored baseline. [Outage and rollback procedure](../../elixir/synapse/README.md) · [Hosted drill](https://github.com/n0um3n4/alchemy/actions/runs/49074208173) |
 
-M5.3 still needs recovery evidence bound to the frozen build set, with a named owner for each response.
+The following recovery replays use the verified `b93e969` archives. Each tested executable digest matches the manifest. Reports live under `dist/m5-recovery-b93e969/`.
+
+| Server | Recovery result | Report SHA-256 |
+|---|---|---|
+| ACKcident | Passed 50 canary cases in the hosted pool and repeated the rollback against `59e74df` in a second pool with 12 eligible CPUs and an 8 GiB memory limit. Reconciled the interrupted run in 46 ms, preserved 50 histories and 50 traces, and audited 2,052 runs across the recovery journal and the two 1,000-case matrices. The audit found zero mismatches, active leases, connections or remaining queues. [Hosted canary](https://github.com/n0um3n4/alchemy/actions/runs/49096444929) | `566e8aff816c46efebf9e33e914d4c2cbe2cdb3b043228b4ae19fbf6216e69a7` |
+| Paradox | All 1,000 shadow cases agreed with the oracle. The prior checker recovered the saved history in 66 ms. | `6a49dfcaec5d549980f1f60f16d7cec78ee2988ed7fb2df1c59c028798074b88` |
+| Blackbox | Detected the false finding and restored both sealed cases on both MCP revisions in 2,941 ms. | `02f111bd493768ac4961e524b3e7451276f8beefd3bba9bc4febaf3cf8a42783` |
+| Entropy | Quarantined the parser generation and restored the verified reference report in 8,438 ms. | `f534029ee0aa7defdbb57a8f561b00a5bc99c476b6e3e3c9647b58ba214587fe` |
+| Synapse | Restored PostgreSQL after 60,047 ms. The queue drained in 849 ms with one durable effect. The prior build reconciled all five accepted keys on both MCP revisions in 4,381 ms. | `9ac485d1f584d4ba02b3f72be208c6acfb61b5868e1d5facd4866c507e6e5d87` |
+
+M5.3 still needs a named owner for each response and review against the frozen build set. ACK-3.3 needs an independent review of the candidate, prior package and withdrawal transcript.
