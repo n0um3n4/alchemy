@@ -1,0 +1,37 @@
+name: Paradox reference workload
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  latency:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the checker and cancellation measurement
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --component rustfmt,clippy
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements-dev.txt
+          cargo build --locked --release -p paradox
+          cargo test --locked --release -p paradox --no-run
+      - name: Measure three trials with four slots and durable verification
+        run: |
+          sudo -n systemd-run --quiet --wait --pipe --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
+            --property=MemoryMax=8G --property=MemorySwapMax=0 --property=PrivateNetwork=yes \
+            /usr/bin/env PATH="$PATH" LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
+            "$GITHUB_WORKSPACE/.venv/bin/python" scripts/bench_paradox_qualification.py \
+            --scratch "$RUNNER_TEMP" --reference-runner
+      - name: Archive timings and verified outcomes
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: paradox-reference-workload
+          path: dist/par-3-qualification.json
+          retention-days: 30

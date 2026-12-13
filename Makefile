@@ -127,6 +127,12 @@ test-paradox-beta: ## Compare bounded register search with an independent oracle
 	cargo build --locked -p paradox
 	$(PYTHON) scripts/test_paradox_beta.py
 
+.PHONY: bench-paradox-qualification
+bench-paradox-qualification: ## Measure the Paradox capacity, verdicts and cancellation
+	cargo build --locked --release -p paradox
+	cargo test --locked --release -p paradox --no-run
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/bench_paradox_qualification.py $(PARADOX_QUALIFICATION_FLAGS)
+
 .PHONY: test-paradox-shadow
 test-paradox-shadow: ## Shadow the optimized checker and rehearse rollback against the built beta
 	cargo build --locked --release -p paradox
