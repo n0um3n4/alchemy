@@ -17,7 +17,7 @@ from package_candidates import check_package, checksum, package_manifest
 from test_ack_lab import LAB, counts
 from test_ackcident import ROOT, finished
 from test_synapse import poll, prepare, setup_command
-from check_stdio import MODERN, PRODUCT_TOOLS, check_tool_failure, initialize_tools, start_probe
+from check_stdio import LEGACY, MODERN, PRODUCT_TOOLS, check_tool_failure, initialize_tools, start_probe
 from jsonschema import Draft202012Validator
 
 
@@ -89,8 +89,9 @@ def unpack(product, cwd, packages):
     return prefix, binaries, installed, manifest["packages"][product]["sha256"]
 
 
-async def verify(product, packages=None):
+async def verify(product, packages=None, *, protocol_version=None):
     assert os.getpid() == 1, "run the install check in its own PID namespace"
+    version = MODERN if protocol_version is None else protocol_version
     started = monotonic()
     names = PRODUCTS[product]
     tools = {name: PRODUCT_TOOLS[name] for name in names}
@@ -138,7 +139,7 @@ async def verify(product, packages=None):
             tool, args, expected = register(product, cwd, env, binary, state, fixtures)
 
         async with start_probe(command, cwd, env=env) as wire:
-            meta = await initialize_tools(wire, MODERN, tools)
+            meta = await initialize_tools(wire, version, tools)
             error = await wire.request(4, "tools/call", {
                 **meta, "name": tool, "arguments": {**args, "unexpected": True},
             })
@@ -184,7 +185,7 @@ async def verify(product, packages=None):
                 assert db.sql("SELECT count(*) FROM synapse_runs;", read_only=True) == "1"
             uninstall = {"package_removed": True, "owned_state_preserved": True, "retained_files": len(before)}
 
-    return {"product": product, "protocol_version": MODERN, "installed_sha256": installed,
+    return {"product": product, "protocol_version": version, "installed_sha256": installed,
             "package_sha256": package_sha256, "uninstall": uninstall,
             "tool": tool, "result": value, "terminal": terminal, "exit_code": 0,
             "seconds": round(monotonic() - started, 3), "wire": wire.events}
@@ -195,8 +196,9 @@ if __name__ == "__main__":
     parser.add_argument("product", choices=PRODUCTS)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--packages", type=Path)
+    parser.add_argument("--protocol-version", choices=(MODERN, LEGACY), default=MODERN)
     args = parser.parse_args()
-    report = asyncio.run(verify(args.product, args.packages))
+    report = asyncio.run(verify(args.product, args.packages, protocol_version=args.protocol_version))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     print(f"{args.product}: independent install, discovery, useful call, rejection and clean EOF passed")

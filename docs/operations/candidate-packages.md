@@ -22,6 +22,16 @@ python3 scripts/package_candidates.py verify candidates
 
 The manifest pins archive digests, member digests, the source commit and compatible MCP and artifact revisions. The inventory records the locked Rust and Hex dependencies resolved for the package build. Each package lists its host prerequisites. Keep the process state outside the unpacked archive so removal preserves evidence.
 
+Use the same verified packages to repeat installation on the legacy MCP revision. Each server gets a fresh PID and network namespace, and the report records the selected protocol and package digest.
+
+```sh
+for product in ackcident paradox blackbox entropy synapse; do
+  unshare --user --map-current-user --net --pid --fork --mount-proc --kill-child \
+    python3 scripts/test_m2_install.py "$product" --packages candidates \
+      --protocol-version 2025-11-25 --output "dist/candidate-installs-legacy/$product.json" || exit 1
+done
+```
+
 The `candidate-advisories` artifact contains the OSV results for the dependency versions in those archives. Run `python3 scripts/check_candidate_advisories.py candidates` to repeat the scan. It sends public package identifiers and versions to OSV and records the manifest digest, query time and returned advisories. [OSV batch API](https://google.github.io/osv.dev/post-v1-querybatch/)
 
 Exercise full-volume recovery against the same verified archives on a Linux test host with unprivileged namespaces, the pinned runtime and PostgreSQL tools.
