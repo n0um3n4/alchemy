@@ -72,9 +72,16 @@ pub struct Reduction {
 
 impl Journal {
     pub fn open(path: &Path) -> Result<Self, FailureCode> {
+        Self::open_with_wait(path, Duration::from_millis(250))
+    }
+
+    pub fn open_worker(path: &Path) -> Result<Self, FailureCode> {
+        Self::open_with_wait(path, Duration::from_secs(1))
+    }
+
+    fn open_with_wait(path: &Path, wait: Duration) -> Result<Self, FailureCode> {
         let mut conn = Connection::open(path).map_err(failure)?;
-        conn.busy_timeout(Duration::from_millis(250))
-            .map_err(failure)?;
+        conn.busy_timeout(wait).map_err(failure)?;
         conn.execute_batch("PRAGMA synchronous = FULL;")
             .map_err(failure)?;
         match schema(&conn)? {

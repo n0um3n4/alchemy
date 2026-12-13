@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from disposable_postgres import ADMIN, SERVER_ENV, disposable_postgres
-from test_ackcident import LAB, TOOLS, binary, finished, success
+from test_ackcident import LAB, TOOLS, binary, counts, denied, finished, success
 from check_stdio import MODERN, initialize_tools, start_probe
 
 
@@ -137,6 +137,28 @@ async def lose_live_worker(executable, work, cluster, port=None, *, visible=None
             "writer_connections_after_loss": 0, "recovered_as": "failed"}
 
 
+async def contention_during_work(executable, work, cluster):
+    state = work / "contended_journal"
+    async with start_probe(launch(executable, state, cluster), work) as wire:
+        meta = await initialize_tools(wire, MODERN, TOOLS)
+        async with hold_effect_writes(cluster):
+            admitted = await success(wire, meta, 4, "ackcident_run", {**ARGS, "request_key": "contended_journal"})
+            run_id = admitted["run_id"]
+            await until(lambda: writer_waiting(cluster))
+            with closing(sqlite3.connect(state / "runs.sqlite")) as lock:
+                lock.execute("BEGIN EXCLUSIVE")
+                for request in (5, 6):
+                    await denied(wire, meta, request, {"run_id": run_id}, "busy", "backoff",
+                                 tool="ackcident_status")
+                lock.rollback()
+        _, result = await asyncio.wait_for(finished(wire, meta, 6, run_id), 8)
+        assert result["state"] == "completed" and result["attempt_count"] == 1, result
+        ledger = counts(cluster, run_id)
+        assert ledger == {"deliveries": 1, "attempts": 1, "acknowledgements": 1, "effects": 1}
+        assert await wire.finish() == (b"", b"")
+    return {"busy_polls": 2, "completed": True, "ledger": ledger}
+
+
 async def cancel_before_commit(executable, work, cluster):
     state = work / "cancelled"
     async with start_probe(launch(executable, state, cluster), work) as wire:
@@ -221,6 +243,7 @@ async def main(output):
         report = {
             "recovered_phases": interrupted,
             "live_worker": await lose_live_worker(executable, work, cluster),
+            "contention_during_work": await contention_during_work(executable, work, cluster),
             "cancelled_before_commit": await cancel_before_commit(executable, work, cluster),
             "cancelled_at_publication": await cancel_at_publication(executable, work, cluster),
             "journal_versions": check_journal_versions(executable, work),

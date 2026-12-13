@@ -372,7 +372,7 @@ impl Coordinator {
     }
 
     fn execute(&self, lab: &Lab, id: &str, recipe: &Recipe) -> Result<(), FailureCode> {
-        let journal = self.journal()?;
+        let journal = Journal::open_worker(&self.state.join("runs.sqlite"))?;
         journal.transition(&self.workspace, id, "admitted", "running")?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -446,7 +446,7 @@ impl Coordinator {
         recipe: &Recipe,
         mut best: String,
     ) -> Result<(), FailureCode> {
-        let journal = self.journal()?;
+        let journal = Journal::open_worker(&self.state.join("runs.sqlite"))?;
         journal.transition(&self.workspace, id, "admitted", "running")?;
         let started = Instant::now();
         let mut scenario = recipe.schedule.scenario;
