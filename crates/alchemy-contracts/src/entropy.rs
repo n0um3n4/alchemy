@@ -5,7 +5,8 @@ use super::{
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
-const MAX_ENTRIES: usize = 4096;
+/// Maximum entries in each array of the v1 Entropy artifacts.
+pub const MAX_ENTROPY_ARTIFACT_ENTRIES: usize = 4096;
 const INVALID_DIFF: &str = "invalid_git_diff";
 const INVALID_REPORT: &str = "invalid_impact_report";
 
@@ -66,7 +67,7 @@ fn decode_git_diff(bytes: &[u8]) -> Result<OriginalEnvelope<JsonObject<Diff>>, &
     let JsonObject(diff) = &envelope.payload;
     if !valid_id(&diff.base)
         || !valid_id(&diff.head)
-        || !(1..=MAX_ENTRIES).contains(&diff.files.len())
+        || !(1..=MAX_ENTROPY_ARTIFACT_ENTRIES).contains(&diff.files.len())
         || !unique_valid(&diff.files, valid_path)
     {
         return Err(INVALID_DIFF);
@@ -84,9 +85,9 @@ pub fn impact_report_references(bytes: &[u8]) -> Result<ImpactReportReferences, 
     let envelope: InputEnvelope<ImpactReport, [String; 1]> =
         decode_input_envelope(bytes, "impact_report", "entropy", INVALID_REPORT)?;
     let JsonObject(report) = envelope.payload;
-    if report.changed.len() > MAX_ENTRIES
-        || report.affected.len() > MAX_ENTRIES
-        || report.suggested_scenarios.len() > MAX_ENTRIES
+    if report.changed.len() > MAX_ENTROPY_ARTIFACT_ENTRIES
+        || report.affected.len() > MAX_ENTROPY_ARTIFACT_ENTRIES
+        || report.suggested_scenarios.len() > MAX_ENTROPY_ARTIFACT_ENTRIES
         || !matches!(
             (report.coverage.as_str(), report.unresolved_edges),
             ("complete", 0) | ("partial", 0..=MAX_SAFE_INTEGER)

@@ -13,7 +13,8 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::digest;
 
-pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 
 pub struct Store {
     directory: PathBuf,
@@ -28,6 +29,13 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn max_bytes(self) -> usize {
+        match self {
+            Self::Snapshot => MAX_SNAPSHOT_BYTES,
+            Self::Diff | Self::Report | Self::History => MAX_RECORD_BYTES,
+        }
+    }
+
     fn prefix(self) -> &'static str {
         match self {
             Self::Snapshot => "snapshot",
@@ -58,7 +66,7 @@ impl Store {
     pub fn put(&self, kind: Kind, id: &str, value: &impl Serialize) -> Result<(), FailureCode> {
         let final_name = self.name(kind, id)?;
         let bytes = serde_json::to_vec(value).map_err(|_| FailureCode::Internal)?;
-        if bytes.len() > MAX_RECORD_BYTES {
+        if bytes.len() > kind.max_bytes() {
             return Err(FailureCode::Busy);
         }
         let digest = digest(&bytes);
@@ -117,8 +125,9 @@ impl Store {
         if !source.metadata().is_ok_and(|metadata| metadata.is_file()) {
             return Err(FailureCode::UnavailableReference);
         }
+        let max_bytes = kind.max_bytes();
         source
-            .take(MAX_RECORD_BYTES as u64 + 66)
+            .take(max_bytes as u64 + 66)
             .read_to_end(&mut file)
             .map_err(|_| FailureCode::UnavailableReference)?;
         let boundary = file
@@ -126,7 +135,10 @@ impl Store {
             .position(|byte| *byte == b'\n')
             .ok_or(FailureCode::UnavailableReference)?;
         let payload = &file[boundary + 1..];
-        if payload.len() > MAX_RECORD_BYTES || &file[..boundary] != digest(payload).as_bytes() {
+        if boundary != 64
+            || payload.len() > max_bytes
+            || &file[..boundary] != digest(payload).as_bytes()
+        {
             return Err(FailureCode::UnavailableReference);
         }
         serde_json::from_slice(payload).map_err(|_| FailureCode::UnavailableReference)

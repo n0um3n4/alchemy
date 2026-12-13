@@ -1,6 +1,8 @@
 use std::{collections::BTreeSet, io, path::Path, process::ExitCode};
 
-use alchemy_contracts::tool_failure::FailureCode;
+use alchemy_contracts::{
+    MAX_ENTROPY_ARTIFACT_ENTRIES, MAX_ENVELOPE_BYTES, tool_failure::FailureCode,
+};
 use alchemy_mcp::{JsonObject, ToolServer, decode_args, opaque_id, serve_stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -107,12 +109,16 @@ fn digest(bytes: &[u8]) -> String {
 
 fn index(store: &Store, id: &str) -> Result<Value, FailureCode> {
     let snapshot: Snapshot = store.get(Kind::Snapshot, id)?;
+    Ok(index_summary(&snapshot, id))
+}
+
+fn index_summary(snapshot: &Snapshot, id: &str) -> Value {
     let exclusions: Vec<_> = snapshot
         .exclusions
         .iter()
         .map(|(reason, count)| json!({"reason": reason, "count": count}))
         .collect();
-    Ok(json!({"index_id": id, "coverage": snapshot.coverage(), "exclusions": exclusions}))
+    json!({"index_id": id, "coverage": snapshot.coverage(), "exclusions": exclusions})
 }
 
 fn register_diff(
@@ -162,8 +168,14 @@ fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value
         })
         .cloned()
         .collect();
+    if changed.len() > MAX_ENTROPY_ARTIFACT_ENTRIES {
+        return Err(FailureCode::Busy);
+    }
     let mut affected = graph::dependents(&base.edges, &changed);
     affected.extend(graph::dependents(&head.edges, &changed));
+    if affected.len() > MAX_ENTROPY_ARTIFACT_ENTRIES {
+        return Err(FailureCode::Busy);
+    }
     let suggested_scenarios: &[&str] = match diff.scenario_map {
         Some(ScenarioMap::InventoryScenariosV1) if affected.contains("Inventory.Worker") => {
             &["worker_crash_after_commit"]
@@ -185,6 +197,9 @@ fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value
         },
     });
     let serialized = serde_json::to_vec(&envelope).map_err(|_| FailureCode::Internal)?;
+    if serialized.len() > MAX_ENVELOPE_BYTES {
+        return Err(FailureCode::Busy);
+    }
     alchemy_contracts::check_impact_report_envelope(&serialized)
         .map_err(|_| FailureCode::Internal)?;
     if cancelled() {
@@ -279,7 +294,7 @@ async fn run() -> Result<ExitCode, FailureCode> {
             let mapping = snapshot_mapping(mapping)?;
             let (snapshot, _) = snapshot::read(Path::new(source), id, mapping, None)?;
             store.put(Kind::Snapshot, id, &snapshot)?;
-            index(&store, id)?
+            index_summary(&snapshot, id)
         }
         (Some("update-snapshot"), [id, source, previous, mapping @ ..]) if mapping.len() <= 1 => {
             let id = id.to_str().ok_or(FailureCode::InvalidInput)?;

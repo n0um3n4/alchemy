@@ -16,8 +16,8 @@ mod trace;
 mod verdict;
 pub use agent_run::{AgentRunReferences, agent_run_references, check_agent_run_envelope};
 pub use entropy::{
-    ImpactReportReferences, check_git_diff_delta, check_git_diff_envelope,
-    check_impact_report_envelope, impact_report_references,
+    ImpactReportReferences, MAX_ENTROPY_ARTIFACT_ENTRIES, check_git_diff_delta,
+    check_git_diff_envelope, check_impact_report_envelope, impact_report_references,
 };
 pub use incident_report::{check_incident_report_envelope, check_incident_report_source};
 pub use register_history::{register_history_id, validate_register_history_envelope};
@@ -28,7 +28,8 @@ pub use trace::{check_failure_trace_envelope, failure_trace_id};
 pub use verdict::{check_paradox_verdict_envelope, check_verdict_envelope};
 
 const MODEL: &str = "reservation_once_v1";
-const MAX_BYTES: usize = 1_048_576;
+/// Maximum serialized size of a v1 artifact envelope.
+pub const MAX_ENVELOPE_BYTES: usize = 1_048_576;
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 // Derived structs also accept sequences. The contract requires JSON objects.
@@ -91,7 +92,7 @@ where
     T: Deserialize<'de>,
     Inputs: Deserialize<'de> + AsRef<[String]>,
 {
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > MAX_ENVELOPE_BYTES {
         return Err("too_large");
     }
     let JsonObject(envelope): JsonObject<InputEnvelope<T, Inputs>> =
@@ -118,7 +119,7 @@ fn decode_original_envelope<'de, T: Deserialize<'de>>(
     producer: &str,
     invalid: &'static str,
 ) -> Result<OriginalEnvelope<T>, &'static str> {
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > MAX_ENVELOPE_BYTES {
         return Err("too_large");
     }
     let JsonObject(envelope): JsonObject<OriginalEnvelope<T>> =
@@ -217,7 +218,7 @@ impl<'a> OperationSequence<'a> {
 /// Verify a bounded JSON history payload, returning only stable diagnostic codes.
 /// Validate every operation before publishing a result, including a violation.
 pub fn check(input: &[u8]) -> Result<Verdict, &'static str> {
-    if input.len() > MAX_BYTES {
+    if input.len() > MAX_ENVELOPE_BYTES {
         return Err("too_large");
     }
     let JsonObject(mut h): JsonObject<History> =

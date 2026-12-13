@@ -28,7 +28,10 @@ references. Each resolved edge carries a source digest and line range.
 Unresolved references and exclusions make coverage partial. A partial report
 can justify a known path and leaves other paths uncertain.
 
-Each import is bounded to 512 entries, 2 MiB of source and 64 KiB per file.
+Each import is bounded to 8,192 directory entries, 64 MiB of source and 64 KiB
+per file. The index accepts up to 16,384 modules, 131,072 references and 65,536
+function counts. Sealed snapshots are capped at 32 MiB. An impact report that
+exceeds the v1 artifact limits returns `busy` without publishing a report.
 Symlinks, generated dependency directories and build scripts are skipped.
 MCP calls take only opaque IDs in the process's configured workspace.
 The optional `inventory_scenarios_v1` argument to `entropy diff` pins the
