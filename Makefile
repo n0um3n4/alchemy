@@ -13,7 +13,7 @@ BBX_NETWORK_SANDBOX ?= unshare --user --map-root-user --net
 ENT_NETWORK_SANDBOX ?= $(BBX_NETWORK_SANDBOX)
 ENTROPY_TRACER ?= strace
 M2_PROCESS_SANDBOX ?= unshare --user --map-current-user --net --pid --fork --mount-proc
-ACK_BROKER_NAMESPACE ?= unshare --user --map-root-user --net --pid --fork --mount-proc
+ACK_BROKER_NAMESPACE ?= unshare --user --map-root-user --net --pid --fork --mount-proc --kill-child
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -184,6 +184,12 @@ test-m3-pressure: test-ack-limits build-blackbox build-synapse ## Exercise bound
 	cargo build --locked -p paradox
 	cargo build --locked --release -p entropy
 	$(PYTHON) scripts/test_m3_pressure.py --strace "$(ENTROPY_TRACER)"
+
+.PHONY: test-m4
+M4_TRIALS ?= 30
+test-m4: build-ack-lab build-blackbox build-synapse ## Follow a source change through all five live servers
+	cargo build --locked --release -p ackcident -p paradox -p entropy
+	$(PYTHON) scripts/test_m4_suite.py --rabbitmq-root "$(ACK_RABBITMQ_ROOT)" --namespace '$(ACK_BROKER_NAMESPACE)' --trials "$(M4_TRIALS)" --approved-scenario worker_crash_after_commit
 
 test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent prototype installations
 	cargo build --locked --release -p ackcident -p paradox -p entropy

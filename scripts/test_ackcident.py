@@ -56,11 +56,11 @@ def records(path, table):
         return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
 
-def read_artifact(path, table, artifact_id):
+def read_artifact(path, table, artifact_id, workspace="lab"):
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
         stored, digest = conn.execute(
             f"SELECT bytes, digest FROM {table} WHERE workspace = ? AND artifact_id = ?",
-            ("lab", artifact_id),
+            (workspace, artifact_id),
         ).fetchone()
     assert hashlib.sha256(stored).digest() == digest
     return json.loads(stored)
