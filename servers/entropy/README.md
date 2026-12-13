@@ -84,3 +84,9 @@ Publication takes an exclusive workspace lock. A concurrent writer receives a re
 `make bench-entropy-qualification` generates a 50 MiB synthetic tree with 5,000 Elixir files, 10,000 modules and 40,000 explicit edges. It creates 30 independent sealed stores and requests eviction of the source file pages before each cold index. The warm phase rotates between two registered diffs, each with two changed modules and 98 affected modules. It verifies all 100 persisted reports.
 
 The reference runner used four vCPUs, local ext4 storage and an 8 GiB cgroup with swap disabled. At source `3e35f8a`, Entropy measured a 4.51 s cold p95, 89,848 KiB peak RSS and a 149.5 ms warm p95. The binary SHA-256 was `eae23c213791fc89011b92bb8c05be81fa3438f00841627854b257020bc171fb`. The fixture digest was `94ad1c756b371374387b0bc8fec548421651b385b014e947d45fd604ff901666`, and the raw report SHA-256 was `1f674dfab13413b31dcd36c8abb76a1ac56f5a76b36785b23a4cf00aec0c26e0`. [Reference run and archived fixture](https://github.com/n0um3n4/alchemy/actions/runs/49058443815)
+
+## Sustained pressure
+
+`make test-entropy-soak` exercises four concurrent stdio requests on synthetic Rust and Elixir source graphs. `make fuzz-entropy` spends one measured CPU hour on source parsing and another on registered diff handling. The hosted jobs at `e2ac3e6` completed with zero failures. They verified 16,213 sealed reports and measured cancellation inside a traversal at 4.95 ms.
+
+The hosted soak report SHA-256 is `8569310b9ba83fe03ae96cf9202b75107145e076d5612d1788e93e2e69f57eca`. The parser and diff report digests are `cfb17f2986c4cc4c6defd3e48bee96be1bb7afeea3786a066b7151a3da34d29a` and `d8c29dea3004e3316f074846a636e572e048d525f6c7036c354587370e46207c`. The artifacts include raw wave timings, resource usage and the generator seed. [Hosted qualification](https://github.com/n0um3n4/alchemy/actions/runs/49060261050)
