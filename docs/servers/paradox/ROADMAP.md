@@ -42,8 +42,9 @@ Run `make test-paradox-beta` for the 10,000-history oracle comparison and nine-c
 
 **M5 entry** requires M4 transcripts and a second review of resource caps, precedence and uncertainty semantics.
 
-- [ ] **PAR-3.1** As a release engineer, I can predict analysis costs under load.
+- [x] **PAR-3.1** As a release engineer, I can predict analysis costs under load.
   - Run the [qualification workloads](RFC.md#qualification-workloads) three times on the reference machine. Publish p50, p95, p99, peak resident memory, cancellation delay and verdict counts by workload. Every trial must meet the targets. Keep inconclusive cases in the denominator.
+  - Three reference trials verified 12,600 durable verdicts and 300 cancellations. All trials met the latency and memory targets and retained the 300 bounded-search inconclusive verdicts. [Timings and stored outcomes](../../../servers/paradox/README.md#reference-workload)
 - [ ] **PAR-3.2** As a service operator, I can trust the service after malformed or computationally expensive inputs.
   - Fuzz parsing and state transitions for at least one CPU-hour each. Soak at the concurrency ceiling for two hours with 10% cancelled requests. Require zero crashes, leaked execution permits, partial publications or incorrect conclusive results. Restart during publication and verify atomic visibility.
 - [x] **PAR-3.3** As a CI owner, I can roll out a checker without silently changing merge decisions.
