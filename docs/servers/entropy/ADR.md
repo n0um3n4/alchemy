@@ -9,6 +9,8 @@ The repository under review determines its own build scripts, dependencies and m
 
 ## Decision
 
+The v3 index records additional top-level Elixir modules alongside the original module field. A v2 snapshot reads as a single-module index when the added field is absent. Rebuild the index from sealed inputs to obtain the v3 interpretation. Drift comparisons use two snapshots with the same supported extractor revision. Retain the original workspace when testing rollback.
+
 Analyze immutable blobs from a scoped registry with bounded, non-evaluating parsers. Retain file and span references for explicit edges, and mark uncertain targets unresolved. Include extraction policy and parser versions in cache keys. Use the union of impacts from base and head. A candidate test list may expand CI coverage. It may never remove required jobs.
 
 ## Alternatives

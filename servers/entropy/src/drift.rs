@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::{
     graph::{Edge, cycle_witness, strongly_connected},
-    snapshot::{EXTRACTOR_REVISION, Snapshot},
+    snapshot::{EXTRACTOR_REVISION, PRIOR_EXTRACTOR_REVISION, Snapshot, Source},
 };
 
 const EVIDENCE_BYTES: usize = 15 * 1024;
@@ -50,9 +50,9 @@ pub fn compare<'a>(
     if policy != POLICY {
         return Err(FailureCode::UnavailableReference);
     }
-    if [base, head]
-        .iter()
-        .any(|revision| revision.extractor_revision.as_deref() != Some(EXTRACTOR_REVISION))
+    let version = base.extractor_revision.as_deref();
+    if version != head.extractor_revision.as_deref()
+        || !matches!(version, Some(EXTRACTOR_REVISION | PRIOR_EXTRACTOR_REVISION))
     {
         return Err(FailureCode::UnsupportedSchema);
     }
@@ -144,7 +144,8 @@ fn components(revision: &Snapshot) -> BTreeSet<BTreeSet<String>> {
     let nodes = revision
         .sources
         .values()
-        .map(|source| source.module.clone())
+        .flat_map(Source::modules)
+        .cloned()
         .collect();
     let self_edges: BTreeSet<_> = revision
         .edges

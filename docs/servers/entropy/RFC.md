@@ -61,6 +61,8 @@ Use opaque scoped cursors for large lists, with the index generation bound to ea
 4. Compute strongly connected components using an iterative algorithm. A cycle requires a component of size greater than one or a self-edge. Construct one actual cycle per component and a reproducible shortest path for impact explanations. A sorted member list alone cannot prove adjacency.
 5. Report branching per function as one plus the declared decision increments. Version the grammar and counting rules together. Compare only like-for-like stable identifiers. A layer violation follows an explicit policy. A high count alone cannot establish a violation.
 
+Extractor §entropy_static_v3§ indexes explicit top-level Elixir module declarations in source order. Alias resolution and branch counts use each module's own body. A changed file contributes every recorded module to the impact roots. Nested modules and dynamic definitions still yield partial coverage through the existing unresolved diagnostics.
+
 For historical coupling, count distinct eligible commits touching modules A and B over a declared first-parent window. Exclude merges and commits touching more than 50 modules by default. Publish exclusion counts, shallow-history flags and the actual denominator. Rank using the Jaccard coefficient.
 
 ```text

@@ -20,8 +20,8 @@ removed. Point an MCP client at the stdio command and call `entropy_index` with
 and a module name to `entropy_explain` for a shortest known path. The operator
 can read the full evidence with `entropy report "$state" demo "$report_id"`.
 
-The prototype accepts one Rust `src/` tree and Elixir files with a single
-top-level module. It resolves explicit Rust crate paths and simple imports, as
+The prototype accepts one Rust `src/` tree and Elixir files with explicit
+top-level modules. It resolves explicit Rust crate paths and simple imports, as
 well as literal Elixir module calls and simple aliases. Macro expansion,
 conditional code, custom aliases and dynamic dispatch can leave unresolved
 references. Each resolved edge carries a source digest and line range.
@@ -64,7 +64,7 @@ Call `entropy_coupling` with the opaque history ID and a module. Entropy exclude
 
 ## Function decision counts
 
-The `entropy_static_v2` policy starts at one per named function. For Rust it adds one for each `if`, `while`, `for`, match arm, match guard and short-circuit operator. Nested named Rust functions have their own counts. For Elixir it adds one for each `if`, `unless`, `for`, `with`, arrow clause, guard and short-circuit operator. Anonymous closure bodies and macro expansions are outside the named-function policy. Duplicate function keys are marked with a null count in `entropy inspect`.
+The `entropy_static_v3` policy starts at one per named function. For Rust it adds one for each `if`, `while`, `for`, match arm, match guard and short-circuit operator. Nested named Rust functions have their own counts. For Elixir it adds one for each `if`, `unless`, `for`, `with`, arrow clause, guard and short-circuit operator. Anonymous closure bodies and macro expansions are outside the named-function policy. Duplicate function keys are marked with a null count in `entropy inspect`.
 
 `entropy_drift` compares counts by the same language, qualified name and arity. It emits deltas for unambiguous matches and preserves ambiguous counts in the source snapshots. Run `make test-entropy` for the annotated Rust and Elixir cases in `dist/ent-2-branching.json`. Reimport immutable inputs to compare branch counts from an earlier extractor revision.
 

@@ -15,13 +15,22 @@ const MAX_OBJECTS: usize = 512;
 const MAX_FILE: usize = 64 * 1024;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "target", "_build", "deps", "vendor"];
-pub const EXTRACTOR_REVISION: &str = "entropy_static_v2";
+pub const EXTRACTOR_REVISION: &str = "entropy_static_v3";
+pub const PRIOR_EXTRACTOR_REVISION: &str = "entropy_static_v2";
 pub const DEFAULT_MAPPING: &str = "default_v1";
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Source {
     pub signature: String,
     pub module: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_modules: Vec<String>,
+}
+
+impl Source {
+    pub fn modules(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.module).chain(self.additional_modules.iter())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -199,6 +208,7 @@ pub fn read(
                             Source {
                                 signature,
                                 module: parsed.module.clone(),
+                                additional_modules: parsed.additional_modules.clone(),
                             },
                         );
                         snapshot.functions.extend(parsed.functions.clone());
@@ -216,7 +226,8 @@ pub fn read(
     if !snapshot
         .sources
         .values()
-        .all(|source| modules.insert(source.module.clone()))
+        .flat_map(Source::modules)
+        .all(|module| modules.insert(module.clone()))
     {
         return Err(FailureCode::InvalidInput);
     }

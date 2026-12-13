@@ -38,6 +38,8 @@ pub struct Reference {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Parsed {
     pub module: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_modules: Vec<String>,
     pub references: Vec<Reference>,
     pub functions: BTreeMap<String, Function>,
 }
@@ -61,38 +63,61 @@ pub fn parse(
     if root.has_error() {
         return Ok(None);
     }
-    let (module, body) = match kind {
-        LanguageKind::Rust => (rust_module(path), root),
-        LanguageKind::Elixir => {
-            let mut cursor = root.walk();
-            let mut modules = root
-                .named_children(&mut cursor)
-                .filter(|node| call_name(*node, text) == Some("defmodule"));
-            let Some(definition) = modules.next() else {
-                return Ok(None);
-            };
-            if modules.next().is_some() {
-                return Ok(None);
-            }
-            let Some((module, _)) = alias_name(definition, text) else {
-                return Ok(None);
-            };
-            let Some(body) = child(definition, "do_block") else {
-                return Ok(None);
-            };
-            (module.into(), body)
-        }
+    let modules = match kind {
+        LanguageKind::Rust => Some(vec![(rust_module(path), root)]),
+        LanguageKind::Elixir => elixir_modules(root, text),
     };
-    if !valid_module(&module) {
+    let Some(modules) = modules else {
+        return Ok(None);
+    };
+    let [(first, _), rest @ ..] = modules.as_slice() else {
+        return Ok(None);
+    };
+    if modules.iter().any(|(name, _)| !valid_module(name)) {
         return Ok(None);
     }
+    let mut parsed = Parsed {
+        module: first.clone(),
+        additional_modules: rest.iter().map(|(name, _)| name.clone()).collect(),
+        references: Vec::new(),
+        functions: BTreeMap::new(),
+    };
+    for (module, body) in modules {
+        parsed
+            .references
+            .extend(references(kind, &module, body, text, source));
+        parsed
+            .functions
+            .extend(branching::functions(kind, &module, body, text));
+    }
+    Ok(Some(parsed))
+}
+
+fn elixir_modules<'tree>(root: Node<'tree>, text: &str) -> Option<Vec<(String, Node<'tree>)>> {
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .filter(|node| call_name(*node, text) == Some("defmodule"))
+        .map(|definition| {
+            let (name, _) = alias_name(definition, text)?;
+            Some((name.to_owned(), child(definition, "do_block")?))
+        })
+        .collect()
+}
+
+fn references(
+    kind: LanguageKind,
+    module: &str,
+    body: Node<'_>,
+    text: &str,
+    source: &str,
+) -> Vec<Reference> {
     let mut found = Vec::new();
     match kind {
         LanguageKind::Rust => {
             walk(body, |node| {
                 if node.kind() == "macro_invocation" {
                     found.push(reference(
-                        &module,
+                        module,
                         source,
                         node,
                         None,
@@ -105,7 +130,7 @@ pub fn parse(
                     && bytes(node, text).is_some_and(|value| value.starts_with("#[cfg"))
                 {
                     found.push(reference(
-                        &module,
+                        module,
                         source,
                         node,
                         None,
@@ -115,7 +140,7 @@ pub fn parse(
                 }
                 if node.kind() == "mod_item" && node.child_by_field_name("body").is_some() {
                     found.push(reference(
-                        &module,
+                        module,
                         source,
                         node,
                         None,
@@ -135,7 +160,7 @@ pub fn parse(
                 if !call || target.is_some_and(|value| value.contains("::")) {
                     let to = target.and_then(|value| rust_target(value, call));
                     found.push(reference(
-                        &module,
+                        module,
                         source,
                         node,
                         to,
@@ -162,7 +187,7 @@ pub fn parse(
                 match call_name(node, text) {
                     Some("defmodule") => {
                         found.push(reference(
-                            &module,
+                            module,
                             source,
                             node,
                             None,
@@ -184,7 +209,7 @@ pub fn parse(
                                 Some(target)
                             });
                         found.push(reference(
-                            &module,
+                            module,
                             source,
                             node,
                             to,
@@ -193,7 +218,7 @@ pub fn parse(
                         ));
                     }
                     Some("apply") => found.push(reference(
-                        &module,
+                        module,
                         source,
                         node,
                         None,
@@ -202,7 +227,7 @@ pub fn parse(
                     )),
                     Some("quote" | "defmacro" | "defmacrop") => {
                         found.push(reference(
-                            &module,
+                            module,
                             source,
                             node,
                             None,
@@ -223,7 +248,7 @@ pub fn parse(
                                 .filter(|_| !aliases_ambiguous)
                                 .and_then(|name| elixir_target(name, &aliases));
                             found.push(reference(
-                                &module,
+                                module,
                                 source,
                                 node,
                                 to,
@@ -238,12 +263,7 @@ pub fn parse(
             });
         }
     }
-    let functions = branching::functions(kind, &module, body, text);
-    Ok(Some(Parsed {
-        module,
-        references: found,
-        functions,
-    }))
+    found
 }
 
 pub(crate) fn walk<'tree>(root: Node<'tree>, mut visit: impl FnMut(Node<'tree>) -> bool) {

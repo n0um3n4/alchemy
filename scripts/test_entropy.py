@@ -232,6 +232,43 @@ async def exercise(executable, cwd, state, version):
             "other": normalize(other.events, labels)}
 
 
+async def exercise_shared_file(executable, cwd):
+    state = cwd / "shared_modules"
+    for name, value in (("shared_base", 1), ("shared_head", 2)):
+        tree = cwd / name
+        tree.mkdir()
+        (tree / "pair.ex").write_text(
+            "defmodule Inventory.First do\n"
+            "  alias Inventory.Second\n"
+            "  def read, do: Second.read()\n"
+            "end\n"
+            "defmodule Inventory.Second do\n"
+            f"  def read, do: {value}\n"
+            "end\n",
+            encoding="utf8",
+        )
+        (tree / "consumer.ex").write_text(
+            "defmodule Inventory.Consumer do\n"
+            "  def read, do: Inventory.Second.read()\n"
+            "end\n",
+            encoding="utf8",
+        )
+        cli(executable, cwd, "snapshot", state, "lab", name, tree)
+    imported = cli(executable, cwd, "inspect", state, "lab", "shared_base")
+    source = imported["sources"]["pair.ex"]
+    assert (source["module"], source["additional_modules"]) == ("Inventory.First", ["Inventory.Second"])
+    assert {edge["from"] for edge in imported["edges"]} == {"Inventory.First", "Inventory.Consumer"}
+    assert {edge["to"] for edge in imported["edges"]} == {"Inventory.Second"}
+    cli(executable, cwd, "diff", state, "lab", "shared_edit", "shared_base", "shared_head")
+    async with start_probe([executable, "stdio", state, "lab"], cwd) as wire:
+        meta = await initialize_tools(wire, MODERN, TOOLS)
+        result = await call(wire, meta, 4, "entropy_impact", {"diff_id": "shared_edit"})
+        payload = cli(executable, cwd, "report", state, "lab", result["report_id"])["payload"]
+        assert payload["changed"] == ["Inventory.First", "Inventory.Second"]
+        assert payload["affected"] == ["Inventory.Consumer"] and payload["coverage"] == "complete"
+        assert await wire.finish() == (b"", b"")
+
+
 async def main(executable, strace, output):
     with TemporaryDirectory(prefix="alchemy-entropy-") as directory:
         cwd = Path(directory)
@@ -255,6 +292,7 @@ async def main(executable, strace, output):
                                 cwd=cwd, capture_output=True, timeout=10)
         assert denied.returncode == 1 and not (state / "lab/diff_denied.data").exists()
         cases = [await exercise(executable, cwd, state, version) for version in (MODERN, LEGACY)]
+        await exercise_shared_file(executable, cwd)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
         evidence = {"supported": supported, "unresolved": unresolved, "traced_imports": 3, "cases": cases}

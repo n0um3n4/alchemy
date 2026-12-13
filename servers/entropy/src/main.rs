@@ -14,7 +14,7 @@ mod parser;
 mod snapshot;
 mod store;
 
-use snapshot::Snapshot;
+use snapshot::{Snapshot, Source};
 use store::{Kind, Store};
 
 const TOOLS: &[(&str, &str)] = &[
@@ -158,8 +158,9 @@ fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value
             [base.sources.get(path), head.sources.get(path)]
                 .into_iter()
                 .flatten()
-                .map(|source| source.module.clone())
+                .flat_map(Source::modules)
         })
+        .cloned()
         .collect();
     let mut affected = graph::dependents(&base.edges, &changed);
     affected.extend(graph::dependents(&head.edges, &changed));
@@ -323,7 +324,8 @@ async fn run() -> Result<ExitCode, FailureCode> {
                 let nodes = snapshot
                     .sources
                     .values()
-                    .map(|source| source.module.clone())
+                    .flat_map(Source::modules)
+                    .cloned()
                     .collect();
                 json!({"cycles": graph::cycles(&nodes, &snapshot.edges)})
             } else {
