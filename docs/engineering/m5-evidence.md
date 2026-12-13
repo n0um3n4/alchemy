@@ -22,6 +22,17 @@ The short four-guest rehearsal with the attested `b93e969` archive offered 800 r
 
 The first full `b93e969` attempt returned all 38,400 warm-up and measured replies. In the measured window it admitted 35,981 of 36,000 submissions at 40.26 ms p95. PostgreSQL exhausted temporary disk space during the final ledger export. The failed trial report at `dist/syn-3-reference-b93e969/trial-1/result.json` has SHA-256 `c28a422bb85105ead8795704a6030e749d223c2f0f6778c26c320e2e44f6d5aa`. The revised observer reads indexed pages from the drained database and keeps event order within each run. It read a 38,400-run synthetic ledger with 537,600 events and the temporary-file limit set to zero. The full campaign uses a 512 MiB disposable SSD image and the same attested Synapse archive.
 
+Two full trials with the paged observer reconciled every accepted run, including warm-up, and met the scheduler targets. The second trial exceeded the network bound after the worker restarted. Each trial offered 36,000 measured submissions. Its report retains queue-age and outage histograms, retries, lease recovery and memory.
+
+| Trial | Accepted | Busy | Submit p95 | Healthy dispatch p99 | Slowest claim recovery | Peak round trip |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 35,978 | 22 | 39.29 ms | 110 ms | 14.806 s | 1.55 ms |
+| 2 | 35,997 | 3 | 39.67 ms | 112 ms | 14.829 s | 3.93 ms |
+
+The reports live under `dist/syn-3-reference-b93e969-paged/`. Their SHA-256 digests are `b52f5d48a77f29e5b105778baa1da99c484ba81bef944838d98ba70d3919dc14` and `d3c9602f95351cf742d3da3a76ce82d36cfc752785156f2c0e861cf9907a9fdd` in trial order.
+
+A 40-second calibration using round-robin scheduling for the disposable QEMU main threads measured a 2.44 ms warm-up round trip. The report `dist/syn-3-realtime-calibration-1/trial-1/result.json` has SHA-256 `23d24a32150185ceaac0ea96b3a9c95005c5f606d2f49808296cf6a3397fe62a`. The reference harness retains its default scheduler. SYN-3.2 needs three passing full trials on a pool that meets the network bound.
+
 ## Dependency, isolation and packaging checks
 
 The package set at `b93e969c95e491d7f59434afb0ef2c1a8a77bdbcd690c57f5c98affc010a310e` includes both stdio transport fixes. Verification matched the GitHub workflow identity and pinned source with manifest SHA-256 `394c96595f22ac9ce0d9e33dab1a78dd965d21b5a644e437939b72bc6bca0933`. Five modern MCP installation trials ran in GitHub Actions and five legacy trials ran in fresh local namespaces against the same archives. Every trial discovered and called a tool, rejected an unexpected argument, exited cleanly and preserved owned evidence during uninstall. [Attested packages and hosted installation evidence](https://github.com/n0um3n4/alchemy/actions/runs/49084435071)
