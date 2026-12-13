@@ -25,8 +25,8 @@ MARKERS = ("synthetic_body_marker", "synthetic_stack_marker",
            "synthetic_resource_marker", "synthetic_deployment_marker")
 
 
-def run(cwd, *args, error=None):
-    response = subprocess.run([EXECUTABLE, *args], cwd=cwd, capture_output=True, timeout=10)
+def run(cwd, *args, error=None, executable=EXECUTABLE):
+    response = subprocess.run([executable, *args], cwd=cwd, capture_output=True, timeout=10)
     assert all(marker.encode() not in response.stdout + response.stderr for marker in MARKERS)
     if error:
         assert response.returncode == 1 and not response.stdout

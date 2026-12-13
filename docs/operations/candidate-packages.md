@@ -24,4 +24,13 @@ The manifest pins archive digests, member digests, the source commit and compati
 
 The `candidate-advisories` artifact contains the OSV results for the dependency versions in those archives. Run `python3 scripts/check_candidate_advisories.py candidates` to repeat the scan. It sends public package identifiers and versions to OSV and records the manifest digest, query time and returned advisories. [OSV batch API](https://google.github.io/osv.dev/post-v1-querybatch/)
 
+Exercise full-volume recovery against the same verified archives on a Linux test host with unprivileged namespaces, the pinned runtime and PostgreSQL tools.
+
+```sh
+python3 scripts/test_m5_storage_recovery.py --packages candidates \
+  --namespace 'unshare --user --map-current-user --keep-caps --mount --net --pid --fork --mount-proc --kill-child --propagation private'
+```
+
+The report at `dist/m5-storage-recovery.json` records the tested manifest, the five executable digests and the recovery outcomes. The drill creates fresh mount and network namespaces and uses temporary data directories.
+
 Local builds use the pinned toolchains and locked dependencies. Run `make package-candidates` with a fresh output directory and `make test-candidate-packages` to verify and exercise those exact archives. The hosted attestation conveys build provenance. Review and release approval are recorded independently under the [production criteria](production.md). [Artifact attestation verification](https://cli.github.com/manual/gh_attestation_verify)

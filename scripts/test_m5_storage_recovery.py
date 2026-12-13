@@ -4,7 +4,6 @@ import argparse
 import asyncio
 from contextlib import contextmanager
 import errno
-from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -15,25 +14,33 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from disposable_postgres import prepared_postgres, running_postgres
-from test_ackcident import LAB, ROOT, TOOLS as ACK_TOOLS, counts, finished, records
-from test_blackbox import EXECUTABLE as BBX, TOOLS as BBX_TOOLS, run as blackbox
+from package_candidates import MANIFEST, PRODUCT_FILES, check_package, checksum, package_manifest
+from test_ackcident import ROOT, TOOLS as ACK_TOOLS, counts, finished, records
+from test_blackbox import TOOLS as BBX_TOOLS, run as blackbox
 from test_entropy import TOOLS as ENT_TOOLS, cli as entropy
 from test_m4_compat import commit
 from test_paradox import TOOLS as PAR_TOOLS, cli as paradox
-from test_synapse import EXECUTABLE as SYN, INPUTS, MODERN, PROJECT, SUBMISSION, TOOLS as SYN_TOOLS
+from test_synapse import INPUTS, MODERN, SUBMISSION, TOOLS as SYN_TOOLS
 from test_synapse import check_tool_failure, initialize_tools, poll, start_probe
 
-ACK = ROOT / "target/release/ackcident"
-PAR = ROOT / "target/release/paradox"
-ENT = ROOT / "target/release/entropy"
-EXAMPLE = ROOT / "examples/duplication"
 SCOPE = "storage_lab"
 RECOVERY = {"busy": "backoff", "internal": "none", "unavailable_reference": "resolve_reference"}
 
 
-def identity(image):
-    with image.open("rb") as reader:
-        return file_digest(reader, "sha256").hexdigest()
+def recovery_inputs(folder, packages, report):
+    if packages is None:
+        report["source_commit"] = report["harness_commit"]
+        return {product: {name: ROOT / path for name, path in files.items()}
+                for product, files in PRODUCT_FILES.items()}
+    manifest = package_manifest(packages)
+    report["source_commit"] = manifest["source_commit"]
+    report["manifest_sha256"] = checksum(packages / MANIFEST)
+    installed = {}
+    for product, paths in PRODUCT_FILES.items():
+        destination = folder / "installed" / product
+        check_package(packages, manifest, product, destination)
+        installed[product] = {name: destination / name for name in paths}
+    return installed
 
 
 @contextmanager
@@ -57,7 +64,7 @@ def full(mount):
 
 
 def snapshots(directory, pattern):
-    return {path.name: identity(path) for path in directory.glob(pattern) if path.is_file()}
+    return {path.name: checksum(path) for path in directory.glob(pattern) if path.is_file()}
 
 
 async def tool(wire, meta, number, method, arguments, error=None):
@@ -69,10 +76,11 @@ async def tool(wire, meta, number, method, arguments, error=None):
     return reply["result"]["structuredContent"]
 
 
-async def ackcident(folder, mount, lab):
+async def ackcident(folder, mount, lab, inputs):
     state = mount / "ackcident"
-    lab.sql((LAB / "priv/lab.sql").read_text(encoding="utf8"))
-    command = [ACK, "stdio", state, SCOPE, "--lab", LAB / "ackcident_lab", lab.socket]
+    worker = inputs["libexec/ackcident_lab"]
+    lab.sql(inputs["priv/lab.sql"].read_text(encoding="utf8"))
+    command = [inputs["bin/ackcident"], "stdio", state, SCOPE, "--lab", worker, lab.socket]
     async with start_probe(command, folder) as wire:
         meta = await initialize_tools(wire, MODERN, ACK_TOOLS)
         args = {"scenario": "no_fault", "variant": "naive", "seed": 1, "request_key": "prior"}
@@ -92,14 +100,16 @@ async def ackcident(folder, mount, lab):
         assert records(state / "runs.sqlite", "runs") == 2
         assert await wire.finish() == (b"", b"")
     return {"full_bytes": allocated, "failure": denied, "recovery_ms": round(1000 * (monotonic() - started)),
+            "worker_sha256": checksum(worker),
             "saved_history_id": original["history_id"], "new_history_id": retried["history_id"]}
 
 
-async def paradox_cases(folder, mount):
+async def paradox_cases(folder, mount, inputs):
     state = mount / "paradox"
-    paradox(PAR, folder, "import", state, SCOPE, EXAMPLE / "art_history.json")
-    paradox(PAR, folder, "grant", state, SCOPE, "art_history")
-    async with start_probe([PAR, "stdio", state, SCOPE], folder) as wire:
+    executable = inputs["bin/paradox"]
+    paradox(executable, folder, "import", state, SCOPE, inputs["examples/duplication/art_history.json"])
+    paradox(executable, folder, "grant", state, SCOPE, "art_history")
+    async with start_probe([executable, "stdio", state, SCOPE], folder) as wire:
         meta = await initialize_tools(wire, MODERN, PAR_TOOLS)
         args = {"history_id": "art_history"}
         first = await tool(wire, meta, 4, "paradox_check", args)
@@ -117,23 +127,25 @@ async def paradox_cases(folder, mount):
             "saved_verdict": first["verdict_id"], "next_verdict": retry["verdict_id"]}
 
 
-async def blackbox_cases(folder, mount):
+async def blackbox_cases(folder, mount, inputs):
     state = mount / "blackbox"
     state.mkdir(mode=0o700)
-    fixture = json.loads((EXAMPLE / "art_source.json").read_bytes())
-    blackbox(folder, "import-trace", state, SCOPE, EXAMPLE / "art_source.json")
+    executable = inputs["bin/blackbox"]
+    source = inputs["examples/duplication/art_source.json"]
+    fixture = json.loads(source.read_bytes())
+    blackbox(folder, "import-trace", state, SCOPE, source, executable=executable)
     second = folder / "second-trace.json"
     second.write_text(json.dumps({**fixture, "artifact_id": "storage_trace"}), encoding="utf8")
-    blackbox(folder, "import-trace", state, SCOPE, second)
-    async with start_probe([BBX, "stdio", state, SCOPE], folder) as wire:
+    blackbox(folder, "import-trace", state, SCOPE, second, executable=executable)
+    async with start_probe([executable, "stdio", state, SCOPE], folder) as wire:
         meta = await initialize_tools(wire, MODERN, BBX_TOOLS)
         first = await tool(wire, meta, 4, "blackbox_investigate", {"source_id": "art_source"})
-        before = blackbox(folder, "report", state, SCOPE, first["report_id"])
+        before = blackbox(folder, "report", state, SCOPE, first["report_id"], executable=executable)
         with full(mount) as allocated:
             denied = await tool(wire, meta, 5, "blackbox_investigate", {"source_id": "storage_trace"}, "internal")
             assert records(state / "blackbox.sqlite", "records") == 3
         started = monotonic()
-        assert blackbox(folder, "report", state, SCOPE, first["report_id"]) == before
+        assert blackbox(folder, "report", state, SCOPE, first["report_id"], executable=executable) == before
         retry = await tool(wire, meta, 6, "blackbox_investigate", {"source_id": "storage_trace"})
         assert retry["finding_count"] == 1 and records(state / "blackbox.sqlite", "records") == 4
         assert await wire.finish() == (b"", b"")
@@ -141,16 +153,17 @@ async def blackbox_cases(folder, mount):
             "saved_report": first["report_id"], "next_report": retry["report_id"]}
 
 
-async def entropy_cases(folder, mount):
+async def entropy_cases(folder, mount, inputs):
     state = mount / "entropy"
+    executable = inputs["bin/entropy"]
     for name, value in (("base", 1), ("head", 2)):
         folder_input = folder / name / "src"
         folder_input.mkdir(parents=True)
         (folder_input / "store.rs").write_text(f"pub fn read() -> u32 {{ {value} }}", encoding="utf8")
-        entropy(ENT, folder, "snapshot", state, SCOPE, name, folder_input.parent)
-    entropy(ENT, folder, "diff", state, SCOPE, "change", "base", "head")
+        entropy(executable, folder, "snapshot", state, SCOPE, name, folder_input.parent)
+    entropy(executable, folder, "diff", state, SCOPE, "change", "base", "head")
     registered = state / SCOPE
-    async with start_probe([ENT, "stdio", state, SCOPE], folder) as wire:
+    async with start_probe([executable, "stdio", state, SCOPE], folder) as wire:
         meta = await initialize_tools(wire, MODERN, ENT_TOOLS)
         args = {"diff_id": "change"}
         first = await tool(wire, meta, 4, "entropy_impact", args)
@@ -173,8 +186,8 @@ async def entropy_cases(folder, mount):
             "next_report": retry["report_id"]}
 
 
-async def synapse_cases(folder, mount, lab):
-    lab.sql((PROJECT / "priv/submissions.sql").read_text(encoding="utf8"))
+async def synapse_cases(folder, mount, lab, inputs):
+    lab.sql(inputs["priv/submissions.sql"].read_text(encoding="utf8"))
     lab.sql("""
         CREATE TABLE storage_recovery_probe (entry integer);
         GRANT INSERT ON storage_recovery_probe TO synapse_worker;
@@ -185,7 +198,7 @@ async def synapse_cases(folder, mount, lab):
         END;
         $$;
         """)
-    command = [SYN, "stdio", lab.socket, SCOPE, "actor", *INPUTS]
+    command = [inputs["bin/synapse"], "stdio", lab.socket, SCOPE, "actor", *INPUTS]
     async with start_probe(command, folder) as wire:
         meta = await initialize_tools(wire, MODERN, SYN_TOOLS)
         original = await tool(wire, meta, 4, "synapse_submit", {**SUBMISSION, "request_key": "prior"})
@@ -212,7 +225,7 @@ async def synapse_cases(folder, mount, lab):
             "saved_artifact": saved["artifact_id"], "next_artifact": completed["artifact_id"]}
 
 
-def inside(folder, host_net, host_mount, uid, gid):
+def inside(folder, host_net, host_mount, uid, gid, packages=None):
     for name, previous in (("net", host_net), ("mnt", host_mount)):
         assert Path(f"/proc/self/ns/{name}").stat().st_ino != int(previous)
     small, database = folder / "storage", folder / "database"
@@ -229,33 +242,35 @@ def inside(folder, host_net, host_mount, uid, gid):
         os.setgid(int(gid))
         os.setuid(int(uid))
     assert os.getuid() == int(uid) and os.getuid() != 0
-    report = {"source_commit": commit(ROOT), "volume_limits_mib": limits_mib, "passed": False, "products": {}}
+    report = {"harness_commit": commit(ROOT), "volume_limits_mib": limits_mib, "passed": False, "products": {}}
+    products = report["products"]
+    inputs = {}
     try:
-        products = report["products"]
+        inputs = recovery_inputs(folder, Path(packages) if packages else None, report)
         with prepared_postgres() as (lab, data, log), running_postgres(lab, data, log):
-            products["ackcident"] = asyncio.run(ackcident(folder, small, lab))
-            products["ackcident"]["worker_sha256"] = identity(LAB / "ackcident_lab")
-        products["paradox"] = asyncio.run(paradox_cases(folder, small))
-        products["blackbox"] = asyncio.run(blackbox_cases(folder, small))
-        products["entropy"] = asyncio.run(entropy_cases(folder, small))
+            products["ackcident"] = asyncio.run(ackcident(folder, small, lab, inputs["ackcident"]))
+        products["paradox"] = asyncio.run(paradox_cases(folder, small, inputs["paradox"]))
+        products["blackbox"] = asyncio.run(blackbox_cases(folder, small, inputs["blackbox"]))
+        products["entropy"] = asyncio.run(entropy_cases(folder, small, inputs["entropy"]))
         with prepared_postgres(data_parent=database) as (lab, data, log), running_postgres(lab, data, log):
-            products["synapse"] = asyncio.run(synapse_cases(folder, database, lab))
+            products["synapse"] = asyncio.run(synapse_cases(folder, database, lab, inputs["synapse"]))
         report["passed"] = True
     finally:
-        for product, image in (("ackcident", ACK), ("paradox", PAR), ("blackbox", BBX), ("entropy", ENT), ("synapse", SYN)):
-            if product in report["products"]:
-                report["products"][product]["build_sha256"] = identity(image)
+        for product, result in products.items():
+            result["build_sha256"] = checksum(inputs[product][f"bin/{product}"])
         (folder / "storage-recovery.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
 
 
-def main(output, namespace):
+def main(output, namespace, packages=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="alchemy-storage-recovery-") as tmp:
         folder = Path(tmp)
         outer = [str(Path(f"/proc/self/ns/{name}").stat().st_ino) for name in ("net", "mnt")]
-        result = subprocess.run([*shlex.split(namespace), sys.executable, __file__, "--inside", folder, *outer,
-                                 str(os.getuid()), str(os.getgid())],
-                                timeout=220)
+        command = [*shlex.split(namespace), sys.executable, __file__, "--inside", folder, *outer,
+                   str(os.getuid()), str(os.getgid())]
+        if packages is not None:
+            command.append(packages.resolve())
+        result = subprocess.run(command, timeout=220)
         report = folder / "storage-recovery.json"
         if report.exists():
             output.write_bytes(report.read_bytes())
@@ -270,5 +285,6 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--output", type=Path, default=Path("dist/m5-storage-recovery.json"))
         parser.add_argument("--namespace", required=True)
+        parser.add_argument("--packages", type=Path, help="directory of the verified candidate archives")
         args = parser.parse_args()
-        main(args.output, args.namespace)
+        main(args.output, args.namespace, args.packages)
