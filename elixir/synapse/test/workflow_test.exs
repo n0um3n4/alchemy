@@ -84,6 +84,53 @@ defmodule Alchemy.Synapse.WorkflowTest do
     assert terminal_events(ctx.conn, id) == ["cancelled"]
   end
 
+  test "eight worker slots share one model budget and release every claim when drained", ctx do
+    budget = start_supervised!({Budget, Profile.worker_budget(nil, 8)}, id: :host_budget)
+    tasks = start_supervised!({Task.Supervisor, max_children: 33}, id: :host_tasks)
+    ctx = %{ctx | budget: budget, tasks: tasks}
+    runs = for index <- 1..9, do: admit(ctx.conn, "slot_#{index}")
+    assert {:ok, workers} = Runtime.start_workers(ctx, 8)
+
+    try do
+      for _ <- 1..8, do: assert_receive({:model_ready, _, _}, 5_000)
+      assert length(Budget.snapshot(budget)) == 8
+
+      assert await_counts(ctx.conn, [["queued", 1], ["running", 8]])
+
+      assert %{rows: [[1]]} =
+               Postgrex.query!(
+                 ctx.conn,
+                 "SELECT count(DISTINCT lease_owner) FROM synapse_runs WHERE state = 'running'",
+                 []
+               )
+
+      assert :ok = Runtime.drain_workers(workers)
+      assert Task.Supervisor.children(tasks) == []
+      assert ProfileBudgetTest.wait_until_released(budget)
+
+      assert %{rows: [[8]]} =
+               Postgrex.query!(
+                 ctx.conn,
+                 "SELECT count(*) FROM synapse_runs WHERE state = 'running' AND lease_expires_at <= clock_timestamp()",
+                 []
+               )
+    after
+      Supervisor.stop(workers)
+    end
+
+    assert {:ok, replacement} = Runtime.start_workers(%{ctx | model: &Profile.infer/3}, 8)
+
+    try do
+      assert await_counts(ctx.conn, [["succeeded", 9]])
+
+      for id <- runs do
+        assert terminal_events(ctx.conn, id) == ["succeeded"]
+      end
+    after
+      Supervisor.stop(replacement)
+    end
+  end
+
   @tag timeout: 120_000
   test "500 generated cancellation and completion schedules each commit one terminal outcome",
        ctx do
@@ -240,6 +287,25 @@ defmodule Alchemy.Synapse.WorkflowTest do
   end
 
   defp authorize(scope, input), do: scope == @scope and input == @input
+
+  defp await_counts(conn, expected, attempts \\ 200)
+  defp await_counts(_conn, _expected, 0), do: false
+
+  defp await_counts(conn, expected, attempts) do
+    %{rows: rows} =
+      Postgrex.query!(
+        conn,
+        "SELECT state, count(*) FROM synapse_runs GROUP BY state ORDER BY state",
+        []
+      )
+
+    if rows == expected do
+      true
+    else
+      Process.sleep(25)
+      await_counts(conn, expected, attempts - 1)
+    end
+  end
 
   defp finished_steps(conn, id, kind) do
     statement =

@@ -8,6 +8,29 @@ defmodule Alchemy.Synapse.Runtime do
   @renew_ms 5_000
 
   def start_link(options), do: GenServer.start_link(__MODULE__, options)
+
+  def start_workers(options, slots) when slots in 1..8 do
+    options = Map.put(options, :owner, Ledger.worker_id())
+
+    children =
+      for slot <- 1..slots do
+        Supervisor.child_spec({__MODULE__, options}, id: slot)
+      end
+
+    Supervisor.start_link(children, strategy: :one_for_one)
+  end
+
+  def drain_workers(supervisor) do
+    supervisor
+    |> Supervisor.which_children()
+    |> Enum.flat_map(fn
+      {_id, pid, :worker, _modules} when is_pid(pid) -> [pid]
+      _ -> []
+    end)
+    |> Task.async_stream(&drain/1, max_concurrency: 8, timeout: 9_000)
+    |> Stream.run()
+  end
+
   def wake(nil), do: :ok
   def wake(server), do: GenServer.cast(server, :wake)
   def interrupt(nil, _run_id), do: :ok
@@ -18,7 +41,12 @@ defmodule Alchemy.Synapse.Runtime do
   def init(options) do
     Process.send_after(self(), :scan, @scan_ms)
     Process.send_after(self(), :renew, @renew_ms)
-    state = Map.merge(options, %{active: nil, closed: false, owner: Ledger.worker_id()})
+
+    state =
+      options
+      |> Map.put_new_lazy(:owner, &Ledger.worker_id/0)
+      |> Map.merge(%{active: nil, closed: false})
+
     {:ok, state, {:continue, :scan}}
   end
 

@@ -46,21 +46,15 @@ defmodule Alchemy.Synapse.Cli do
     with {:ok, ctx} <- context(socket, {workspace, actor}, inputs), do: stdio(ctx, nil)
   end
 
-  defp run(["worker", socket, workspace, actor | inputs]) do
-    with {:ok, ctx} <- context(socket, {workspace, actor}, inputs),
-         {:ok, runtime} <- worker(ctx) do
-      control = Port.open({:fd, 0, 1}, [:binary, :eof])
-      IO.puts(~s({"worker":"ready"}))
-
-      try do
-        receive do
-          {^control, :eof} -> :ok
-          {^control, {:data, _}} -> {:error, :invalid_input}
-        end
-      after
-        Runtime.drain(runtime)
-      end
+  defp run(["worker", "--slots", count, socket, workspace, actor | inputs]) do
+    case Integer.parse(count) do
+      {slots, ""} when slots in 1..8 -> run_workers(socket, {workspace, actor}, inputs, slots)
+      _ -> {:error, :invalid_input}
     end
+  end
+
+  defp run(["worker", socket, workspace, actor | inputs]) do
+    run_workers(socket, {workspace, actor}, inputs, 1)
   end
 
   defp run(["result", socket, workspace, actor, run_id | inputs]) do
@@ -83,11 +77,33 @@ defmodule Alchemy.Synapse.Cli do
   end
 
   defp worker(ctx) do
-    with {:ok, tasks} <- Task.Supervisor.start_link(max_children: 5),
-         {:ok, budget} <- Budget.start_link(Profile.budget(ctx.local_model)),
+    with {:ok, options} <- worker_options(ctx, 1), do: Runtime.start_link(options)
+  end
+
+  defp run_workers(socket, scope, inputs, slots) do
+    with {:ok, ctx} <- context(socket, scope, inputs),
+         {:ok, options} <- worker_options(ctx, slots),
+         {:ok, workers} <- Runtime.start_workers(options, slots) do
+      control = Port.open({:fd, 0, 1}, [:binary, :eof])
+      IO.puts(~s({"worker":"ready"}))
+
+      try do
+        receive do
+          {^control, :eof} -> :ok
+          {^control, {:data, _}} -> {:error, :invalid_input}
+        end
+      after
+        Runtime.drain_workers(workers)
+      end
+    end
+  end
+
+  defp worker_options(ctx, slots) do
+    with {:ok, tasks} <- Task.Supervisor.start_link(max_children: 4 * slots + 1),
+         {:ok, budget} <- Budget.start_link(Profile.worker_budget(ctx.local_model, slots)),
          {:ok, local} <- LocalModel.start(ctx.local_model) do
       model = fn digest, role, input -> LocalModel.infer(local, digest, role, input) end
-      Runtime.start_link(Map.merge(ctx, %{tasks: tasks, budget: budget, model: model}))
+      {:ok, Map.merge(ctx, %{tasks: tasks, budget: budget, model: model})}
     end
   end
 

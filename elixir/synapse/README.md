@@ -48,9 +48,11 @@ evidence.
 
 ## Separate scheduler and worker processes
 
-Use `synapse stdio-queue SOCKET WORKSPACE ACTOR INPUT_ID...` for a frontend that submits and polls durable runs. Start workers with `synapse worker SOCKET WORKSPACE ACTOR INPUT_ID...`. Each worker process owns one workflow at a time and reserves its local model slots before starting children. PostgreSQL grants the workflow lease for 15 seconds and the owner renews it every five seconds. A replacement keeps completed steps and retries unfinished steps within their attempt limits. A lease generation fences late results and renewals.
+Use `synapse stdio-queue SOCKET WORKSPACE ACTOR INPUT_ID...` for a frontend that submits and polls durable runs. Start one worker process per host with `synapse worker SOCKET WORKSPACE ACTOR INPUT_ID...`. The default worker owns one workflow at a time. Use `synapse worker --slots 8 SOCKET WORKSPACE ACTOR INPUT_ID...` to run up to eight supervised workflows with a shared model budget. Each child still reserves capacity before starting a model. PostgreSQL grants the workflow lease for 15 seconds and the owner renews it every five seconds. A replacement keeps completed steps and retries unfinished steps within their attempt limits. A lease generation fences late results and renewals.
 
 The three-process beta test uses one private, socket-only PostgreSQL instance on a single host. Run `make test-synapse-leases` to stop the original worker before dispatch, during execution and after completion. The report in `dist/syn-2-leases.json` includes the durable states, lease generations and observed recovery times. `make test-synapse` also verifies stale result rejection while the replacement worker owns the lease.
+
+The eight-slot test holds the model doubles open, verifies that a ninth workflow stays queued, and drains all eight active claims. Replacement workers finish all nine with one terminal result each. This uses the same socket-only disposable PostgreSQL setup.
 
 For an existing lab, drain the older processes and apply `priv/leases.sql` as the database owner before starting the beta. Fresh lab installs include the columns in `priv/submissions.sql`. Preserve the database when rolling back, stop the beta workers, and drain their leases before restarting the earlier compatible executable.
 

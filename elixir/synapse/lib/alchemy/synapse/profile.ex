@@ -72,6 +72,14 @@ defmodule Alchemy.Synapse.Profile do
     }
   end
 
+  def worker_budget(nil, slots) when slots > 4 do
+    base = budget()
+    capacity = div(base.capacity * slots, base.slots)
+    %{base | slots: slots, capacity: capacity, headroom: capacity}
+  end
+
+  def worker_budget(local, _slots), do: budget(local)
+
   def infer(@digest, :count, input), do: {:ok, %{role: "count", value: input.observed}}
 
   def infer(@digest, :discrepancy, input),
