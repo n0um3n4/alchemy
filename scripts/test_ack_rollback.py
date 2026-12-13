@@ -13,11 +13,11 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from bench_ack_qualification import CONCURRENCY, measure_wave, runner_configuration, workload
+from bench_ack_qualification import CONCURRENCY, independent_counts, measure_wave, runner_configuration, workload
 from disposable_postgres import Cluster, disposable_postgres
 from disposable_rabbitmq import disposable_rabbitmq, verify_namespace
 from package_candidates import MANIFEST, check_package, checksum, package_manifest
-from test_ack_control import launch
+from test_ack_control import decision, launch
 from test_ack_soak import audit, interrupt, recovered, save
 from test_ackcident import MODERN, ROOT, TOOLS, finished, initialize_tools, start_probe, success
 from test_m4_compat import commit
@@ -57,15 +57,24 @@ def saved_artifacts(state):
         }
 
 
-async def run_cases(wire, meta, state, cases, number, rows, stage):
+async def run_cases(wire, meta, state, cases, number, report, stage, cluster):
     for backend, plan in cases.items():
         for first in range(0, len(plan), CONCURRENCY):
             group = plan[first:first + CONCURRENCY]
             tagged = [{**case, "key": f"{stage}_{backend}_{case['key']}"} for case in group]
             number, samples, active = await measure_wave(wire, meta, state, tagged, backend, number)
-            rows.extend({**sample, "backend": backend, "group": stage} for sample in samples)
+            report["cases"].extend({**sample, "backend": backend, "group": stage} for sample in samples)
+            failures = [sample for sample in samples
+                        if sample["state"] != "completed" or sample["elapsed_ms"] > 30_000]
+            if failures:
+                durable = independent_counts(cluster)
+                report["failed_wave"] = {
+                    "backend": backend, "stage": stage, "wire": wire.events,
+                    "observations": [{**sample, "journal": decision(state, sample["run_id"]),
+                                      "database_counts": durable.get(sample["run_id"])} for sample in failures],
+                }
+                raise AssertionError(report["failed_wave"]["observations"])
             assert active <= CONCURRENCY
-            assert all(sample["state"] == "completed" and sample["elapsed_ms"] <= 30_000 for sample in samples), samples
             wire.events.clear()
     return number
 
@@ -78,7 +87,7 @@ async def rehearse(work, cluster, broker, report, args):
               for backend in BACKENDS}
     async with start_probe(command(candidate, state, cluster, broker), work) as wire:
         meta = await initialize_tools(wire, MODERN, TOOLS)
-        number = await run_cases(wire, meta, state, canary, 10, report["cases"], "canary")
+        number = await run_cases(wire, meta, state, canary, 10, report, "canary", cluster)
         assert len(report["cases"]) == CANARY_TOTAL
         audit(state, cluster, report)
         assert not broker.queues()
@@ -111,7 +120,7 @@ async def rehearse(work, cluster, broker, report, args):
         report["rollback_transcript"] = list(wire.events)
 
         matrix = {backend: workload(args.per_cell) for backend in BACKENDS}
-        await run_cases(wire, meta, state, matrix, number, report["cases"], "previous")
+        await run_cases(wire, meta, state, matrix, number, report, "previous", cluster)
         assert await wire.finish() == (b"", b"")
     audit(state, cluster, report)
     assert not broker.queues()
