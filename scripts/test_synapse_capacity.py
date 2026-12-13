@@ -32,6 +32,7 @@ WARMUP = 2
 LOSS_AT = 8
 RESTART_AFTER = 5
 LATENCY_BOUNDS_MS = (25, 50, 100, 150, 250, 500, 1_000, 2_000, 5_000, 15_000, 30_000)
+LEDGER_PAGE_SIZE = 512
 
 
 @dataclass(frozen=True)
@@ -133,20 +134,32 @@ async def observe_memory(workers, until, report):
 
 
 def ledger(cluster, *, timeout=5):
-    records = cluster.sql("""
-        SELECT json_build_object(
-          'run_id', r.run_id, 'request_key', r.request_key, 'state', r.state,
-          'artifact_id', r.artifact_id, 'generation', r.lease_generation,
-          'events', json_agg(json_build_array(
-            e.kind, e.task_index, floor(EXTRACT(EPOCH FROM e.recorded_at) * 1000)::bigint,
-            e.attempt_no, e.model_digest
-          ) ORDER BY e.sequence_no)
-        )
-        FROM synapse_runs r JOIN synapse_events e USING (run_id)
-        WHERE r.workspace_id = 'scheduler_rehearsal'
-        GROUP BY r.run_id ORDER BY r.request_key;
-        """, read_only=True, timeout=timeout)
-    return [json.loads(line) for line in records.splitlines()]
+    rows = []
+    actor, request_key = "", ""
+    while True:
+        records = cluster.sql("""
+            SELECT json_build_object(
+              'run_id', r.run_id, 'actor_id', r.actor_id, 'request_key', r.request_key, 'state', r.state,
+              'artifact_id', r.artifact_id, 'generation', r.lease_generation,
+              'events', (SELECT json_agg(json_build_array(
+                e.kind, e.task_index, floor(EXTRACT(EPOCH FROM e.recorded_at) * 1000)::bigint,
+                e.attempt_no, e.model_digest
+              ) ORDER BY e.sequence_no) FROM synapse_events e WHERE e.run_id = r.run_id)
+            )
+            FROM (
+              SELECT run_id, actor_id, request_key, state, artifact_id, lease_generation FROM synapse_runs
+              WHERE workspace_id = 'scheduler_rehearsal'
+                AND (actor_id, request_key) > (:'actor', :'request_key')
+              ORDER BY actor_id, request_key LIMIT :page_size
+            ) r
+            ORDER BY r.actor_id, r.request_key;
+            """, variables=(("actor", actor), ("request_key", request_key), ("page_size", LEDGER_PAGE_SIZE)),
+            read_only=True, timeout=timeout)
+        page = [json.loads(line) for line in records.splitlines()]
+        rows.extend(page)
+        if len(page) < LEDGER_PAGE_SIZE:
+            return rows
+        actor, request_key = page[-1]["actor_id"], page[-1]["request_key"]
 
 
 def timed_dispatches(row, outage):
@@ -199,7 +212,7 @@ def verify(report):
     rows = report["ledger"]
     accepted = {sample["run_id"]: sample for sample in report["submissions"] if "run_id" in sample}
     assert len(accepted) == len(rows) == len({row["artifact_id"] for row in rows})
-    assert all(row["state"] == "succeeded" for row in rows)
+    assert all(row["actor_id"] == "actor" and row["state"] == "succeeded" for row in rows)
     assert {row["run_id"] for row in rows} == accepted.keys()
     outage = report["outage"]
     recoveries = {row["run_id"]: event[2] for row in rows for event in row["events"]
@@ -275,6 +288,8 @@ async def rehearse(cluster, directory, report):
                            read_only=True) == "0":
                 break
             await asyncio.sleep(0.25)
+        else:
+            raise AssertionError("The admitted runs did not drain before reconciliation")
         report["ledger"] = ledger(cluster)
         assert await wire.finish() == (b"", b"")
 

@@ -60,7 +60,7 @@ For an existing lab, drain the older processes and apply `priv/leases.sql` as th
 
 ## Four-guest reference workload
 
-Use a dedicated Linux x86-64 host with 12 available logical CPUs, at least 22 GiB available for the lab, and an SSD for the temporary PostgreSQL image. It needs unprivileged namespaces, access to KVM and `/dev/net/tun`, a user systemd manager, and a matching running kernel and modules. Install QEMU, BusyBox, `cpio`, `iproute2`, `ping`, `socat`, OpenSSL, `e2fsprogs`, the pinned OTP and PostgreSQL 18 tools. Verify the candidate manifest attestation and package archives before using them. [Package verification](../../docs/operations/candidate-packages.md)
+Use a dedicated Linux x86-64 host with 12 available logical CPUs, at least 22 GiB available for the lab, and 512 MiB free on an SSD for the temporary PostgreSQL image. It needs unprivileged namespaces, access to KVM and `/dev/net/tun`, a user systemd manager, and a matching running kernel and modules. Install QEMU, BusyBox, `cpio`, `iproute2`, `ping`, `socat`, OpenSSL, `e2fsprogs`, the pinned OTP and PostgreSQL 18 tools. Verify the candidate manifest attestation and package archives before using them. [Package verification](../../docs/operations/candidate-packages.md)
 
 ```sh
 python3 scripts/synapse_reference/run.py /path/to/verified-candidates \

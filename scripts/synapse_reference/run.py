@@ -32,7 +32,7 @@ import test_synapse_capacity as capacity
 KERNEL = Path("/boot/vmlinuz-" + os.uname().release)
 REFERENCE = capacity.Workload(warmup=120, seconds=1_800, loss_at=600, restart_after=60)
 REHEARSAL = capacity.Workload(warmup=2, seconds=40, loss_at=8, restart_after=5)
-DISK_BYTES = 384 * 1024 * 1024
+DISK_BYTES = 512 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -213,10 +213,15 @@ async def trial(lab, disk, cpu, report):
                            read_only=True) == "0":
                 break
             await asyncio.sleep(0.25)
+        else:
+            raise AssertionError("The admitted runs did not drain before reconciliation")
+        report["worker_nodes"] = worker_observations(workers)
+        report["network_target_met"] = all(
+            max(worker["ping_ms"]) < 2.0 for worker in report["worker_nodes"].values()
+        )
         report["ledger"] = capacity.ledger(cluster, timeout=75)
         capacity.verify(report)
         assert await wire.finish() == (b"", b"")
-        report["worker_nodes"] = worker_observations(workers)
 
 
 async def run_trials(options):
@@ -272,13 +277,12 @@ async def run_trials(options):
                 subprocess.run(["mkfs.ext4", "-q", "-F", disk], check=True, timeout=20)
                 await trial(Lab(directory, options.staging, keys, workload), disk, cpu, report)
             report["scheduler_targets_met"] = True
-            report["network_target_met"] = all(
-                max(worker["ping_ms"]) < 2.0 for worker in report["worker_nodes"].values()
-            )
             report["passed"] = report["network_target_met"]
             print(json.dumps({"trial": report["trial"], "passed": report["passed"], **report["summary"]}), flush=True)
         except Exception as failure:
             report["failure"] = {"kind": type(failure).__name__, "detail": repr(failure)[:4096]}
+            if isinstance(failure, subprocess.CalledProcessError) and isinstance(failure.stderr, str):
+                report["failure"]["diagnostic"] = failure.stderr[-2048:]
             raise
         finally:
             with (directory / "result.json").open("w", encoding="utf8") as file:
