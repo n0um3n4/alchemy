@@ -46,5 +46,6 @@ Integrate with ACKcident and the optional Synapse adapter at M4. Complete the fo
   - `make test-blackbox-accuracy` checks the four rules against the frozen held-out corpus. It publishes the inputs and labels in `dist/bbx-3-held-out.json` and the decisions, evidence-resolution totals and matrices in `dist/bbx-3-accuracy.json`.
 - [ ] **BBX-3.3** As a platform operator, I can plan capacity for large offline investigations.
   - Publish three cold-ingestion trials and the concurrent query benchmark under the RFC resource limits. Include OS memory measurements, disk usage and a rejected oversized input.
-- [ ] **BBX-3.4** As a release engineer, I can replace a bad rule set without losing a case.
+- [x] **BBX-3.4** As a release engineer, I can replace a bad rule set without losing a case.
   - Deploy the candidate alongside the prior version, inject an incorrect finding and perform the documented rollback. Attach the evidence diff, recovery time, previous report digest and cleanup audit.
+  - `make test-blackbox-rollback M4_BETA_ROOT=/path/to/built-beta` detects an erroneous duplicate claim about two different orders and restores both sealed reports on the frozen beta. [Rollback evidence](../../../elixir/blackbox/README.md#rule-canary-and-rollback)
