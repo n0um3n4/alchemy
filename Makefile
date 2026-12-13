@@ -265,6 +265,19 @@ test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent p
 		$(M2_PROCESS_SANDBOX) $(PYTHON) scripts/test_m2_install.py "$$product" --output "dist/m2-installs/$$product.json" || exit $$?; \
 	done
 
+.PHONY: package-candidates test-candidate-packages
+CANDIDATE_PACKAGE_DIR ?= dist/candidates
+package-candidates: build-ack-lab build-blackbox build-synapse ## Assemble five versioned candidate archives and dependency notices
+	cargo build --locked --release -p ackcident -p paradox -p entropy
+	$(PYTHON) scripts/package_candidates.py build "$(CANDIDATE_PACKAGE_DIR)"
+
+test-candidate-packages: ## Verify, install, exercise and remove the candidate archives in separate sandboxes
+	$(PYTHON) scripts/package_candidates.py verify "$(CANDIDATE_PACKAGE_DIR)"
+	@for product in ackcident paradox blackbox entropy synapse; do \
+		$(M2_PROCESS_SANDBOX) $(PYTHON) scripts/test_m2_install.py "$$product" \
+			--packages "$(CANDIDATE_PACKAGE_DIR)" --output "dist/candidate-installs/$$product.json" || exit $$?; \
+	done
+
 build-probe:
 	cargo build --locked -p alchemy-stdio-probe
 	cd probes/elixir && mix compile --warnings-as-errors

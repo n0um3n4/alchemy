@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from disposable_postgres import disposable_postgres
+from package_candidates import check_package, checksum, package_manifest
 from test_ack_lab import LAB, counts
 from test_ackcident import ROOT, finished
 from test_synapse import poll, prepare, setup_command
@@ -54,14 +55,14 @@ def install(product, cwd):
     return binaries, installed
 
 
-def register(product, cwd, env, binary, state):
+def register(product, cwd, env, binary, state, fixtures):
     if product == "paradox":
-        history = shutil.copy2(FIXTURES / "art_history.json", cwd)
+        history = shutil.copy2(fixtures / "art_history.json", cwd)
         host_command(cwd, env, binary, "import", state, "lab", history)
         host_command(cwd, env, binary, "grant", state, "lab", "art_history")
         return "paradox_check", {"history_id": "art_history"}, {"verdict": "violated"}
     if product == "blackbox":
-        trace = shutil.copy2(FIXTURES / "art_source.json", cwd)
+        trace = shutil.copy2(fixtures / "art_source.json", cwd)
         host_command(cwd, env, binary, "import-trace", state, "lab", trace)
         return "blackbox_investigate", {"source_id": "art_source"}, {"finding_count": 1}
 
@@ -76,7 +77,19 @@ def register(product, cwd, env, binary, state):
     return "entropy_impact", {"diff_id": "edit"}, {"coverage": "complete", "unresolved_edges": 0}
 
 
-async def verify(product):
+def unpack(product, cwd, packages):
+    manifest = package_manifest(packages)
+    prefix = cwd / "package"
+    prefix.mkdir(mode=0o700)
+    check_package(packages, manifest, product, prefix)
+    binaries = [prefix / "bin" / product]
+    if product == "ackcident":
+        binaries.append(prefix / "libexec/ackcident_lab")
+    installed = {binary.name: checksum(binary) for binary in binaries}
+    return prefix, binaries, installed, manifest["packages"][product]["sha256"]
+
+
+async def verify(product, packages=None):
     assert os.getpid() == 1, "run the install check in its own PID namespace"
     started = monotonic()
     names = PRODUCTS[product]
@@ -85,7 +98,12 @@ async def verify(product):
         cwd = Path(stack.enter_context(TemporaryDirectory(prefix=f"alchemy-install-{product}-")))
         state = cwd / "state"
         state.mkdir(mode=0o700)
-        binaries, installed = install(product, cwd)
+        prefix = None
+        package_sha256 = None
+        if packages is None:
+            binaries, installed = install(product, cwd)
+        else:
+            prefix, binaries, installed, package_sha256 = unpack(product, cwd, packages)
         binary = binaries[0]
         env = {"PATH": f"{binary.parent}:{os.defpath}", "LC_ALL": "C.UTF-8"}
         db = None
@@ -98,21 +116,26 @@ async def verify(product):
 
         if product == "ackcident":
             db = stack.enter_context(disposable_postgres())
-            db.sql((LAB / "priv/lab.sql").read_text())
+            lab = prefix if prefix is not None else LAB
+            db.sql((lab / "priv/lab.sql").read_text())
             command += ["--lab", binaries[1], db.socket]
             tool, args, expected = "ackcident_run", {
                 "scenario": "no_fault", "variant": "naive", "seed": 1, "request_key": "install_smoke",
             }, {"state": "admitted"}
         elif product == "synapse":
             db = stack.enter_context(disposable_postgres())
-            prepare(db)
+            if prefix is None:
+                prepare(db)
+            else:
+                db.sql((prefix / "priv/submissions.sql").read_text())
             command = setup_command(binary, db, "lab")
             tool, args, expected = "synapse_submit", {
                 "profile": "inventory_summary", "input_id": "inventory_baseline",
                 "request_key": "install_smoke",
             }, {"state": "queued"}
         else:
-            tool, args, expected = register(product, cwd, env, binary, state)
+            fixtures = FIXTURES if prefix is None else prefix / "examples/duplication"
+            tool, args, expected = register(product, cwd, env, binary, state, fixtures)
 
         async with start_probe(command, cwd, env=env) as wire:
             meta = await initialize_tools(wire, MODERN, tools)
@@ -147,7 +170,22 @@ async def verify(product):
             )
             assert json.loads(saved)["payload"]["affected"] == ["crate.worker"]
 
+        uninstall = None
+        if prefix is not None:
+            before = {path.relative_to(state): checksum(path) for path in state.rglob("*") if path.is_file()}
+            if product != "synapse":
+                assert before, product
+            shutil.rmtree(prefix)
+            assert not prefix.exists()
+            assert {path.relative_to(state): checksum(path) for path in state.rglob("*") if path.is_file()} == before
+            if product == "ackcident":
+                assert counts(db, value["run_id"])["effects"] == 1
+            elif product == "synapse":
+                assert db.sql("SELECT count(*) FROM synapse_runs;", read_only=True) == "1"
+            uninstall = {"package_removed": True, "owned_state_preserved": True, "retained_files": len(before)}
+
     return {"product": product, "protocol_version": MODERN, "installed_sha256": installed,
+            "package_sha256": package_sha256, "uninstall": uninstall,
             "tool": tool, "result": value, "terminal": terminal, "exit_code": 0,
             "seconds": round(monotonic() - started, 3), "wire": wire.events}
 
@@ -156,8 +194,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("product", choices=PRODUCTS)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--packages", type=Path)
     args = parser.parse_args()
-    report = asyncio.run(verify(args.product))
+    report = asyncio.run(verify(args.product, args.packages))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     print(f"{args.product}: independent install, discovery, useful call, rejection and clean EOF passed")
