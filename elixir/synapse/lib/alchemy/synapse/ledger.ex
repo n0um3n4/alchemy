@@ -458,6 +458,8 @@ defmodule Alchemy.Synapse.Ledger do
       {:error, :inactive} -> {:error, :inactive}
       {:error, _} -> {:error, :storage_unavailable}
     end
+  rescue
+    DBConnection.ConnectionError -> {:error, :storage_unavailable}
   end
 
   def rows(tx, statement, values) do
