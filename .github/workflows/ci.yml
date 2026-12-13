@@ -107,8 +107,10 @@ jobs:
           CHECKSUMS
             unzip -q llama.zip
           )
-          sudo -n unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- /usr/bin/env PATH="$PATH" \
-            make test-synapse-model SYN_LLAMA="$model_dir/build/bin/llama-cli" SYN_MODEL="$model_dir/model.gguf"
+          make build-synapse
+          sudo -n unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- /usr/bin/env \
+            PATH="$PATH" LC_ALL=C.UTF-8 ERL_FLAGS="-no_dot_erlang +fnu" \
+            python3 scripts/test_synapse_model.py "$model_dir/build/bin/llama-cli" "$model_dir/model.gguf"
           cat dist/syn-2-local-model.json
       - name: Verify independent prototype installations
         run: |
