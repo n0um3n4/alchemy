@@ -13,8 +13,12 @@ The controls left one observed commit and removed the final history observation.
 
 ## Mixed releases
 
-The tested suite source was `2d700d76aa2c675e2e9899466d41afb400f3a6fa3ffded66e8b8c7b81a73ebf2`. The frozen beta source was `a7b17a507e112633ceae30c480a4f33b238fb5619860eaef6bb8541e12838e59`. `make test-m4-compat M4_BETA_ROOT=/path/to/built-beta` ran each release's client and pinned contracts against independent server installations. Both MCP revisions passed at all five servers for candidate to candidate, candidate to beta and beta to candidate.
+The frozen beta source was `a7b17a507e112633ceae30c480a4f33b238fb5619860eaef6bb8541e12838e59`. `make test-m4-compat M4_BETA_ROOT=/path/to/built-beta` ran each release's client and pinned contracts against independent server installations. Both MCP revisions passed at all five servers for candidate to candidate, candidate to beta and beta to candidate.
 
 Upgrade clients and servers one at a time with these tested contract revisions. Keep the frozen beta packages and a consistent backup until the candidate smoke workflow passes. Preserve scoped evidence when rolling a server back. The Blackbox grant and Entropy scenario map are explicit candidate inputs, so staged beta callers can continue using the shared tools during the upgrade.
 
 `make m4-evidence` binds `dist/m4-acceptance.json`, `dist/m4-compatibility.json` and `dist/m4-regression.json` to the same five builds and tested contract files. GitHub Actions archives the results and attests `m4-manifest.json` from a successful run on `main`. Verify the attestation and report hashes for the integration owner's review. [Integration runbook](../operations/integration.md)
+
+## Acceptance
+
+The maintainer accepted M4 against source revision `ed3ce44836d730d070a09df0e4434d10166306cd88b36cc4db8cfd4c9c6e4807`. The attested manifest has SHA-256 `961b3198bf8dd6a4ec7d6fff6392c502d9c4a6a318a561661186340a0dfc7b50`. Verification outside CI checked the signer workflow, `main` ref, exact source revision and all three archived report digests. The verifier rejected an edited manifest and an incorrect source revision. [Attested GitHub Actions run](https://github.com/n0um3n4/alchemy/actions/runs/49050249963)

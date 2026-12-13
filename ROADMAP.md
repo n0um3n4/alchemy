@@ -47,6 +47,8 @@ One person can fill several roles. Arrange an independent review for security bo
 
 **How to track.** Each product plan has three milestones. The number after the product code is its local stage. For example, PAR-2 belongs to M3. Story IDs are permanent. Use short-lived local branches for work that needs isolation and split risky changes into small, buildable commits. Check a box only after the indented test or review evidence exists. Use `make status` for an aggregate view, `make next` for unblocked stories and `make backlog` to refresh the CSV. Release evidence has a separate review under [the production criteria](docs/operations/production.md).
 
+Record maintainer acceptance alongside the verified exit evidence for each completed milestone. Merge accepted milestone changes locally and push checked `main`.
+
 ## M0 Reproduce the starting point
 
 Entry requires a maintainer and a clean checkout. The included scaffolding is a starting point. Close these stories against the team's real CI environment.
@@ -119,8 +121,9 @@ Entry requires all five betas. Use the [acceptance scenario](docs/operations/int
   - Replay with the idempotent worker. Require exactly one durable effect, a satisfied safety property, successful completion and no duplicate finding. Repeat each variant 30 times in clean namespaces with zero discrepancies.
 - [x] **M4.3** As a skeptical reviewer, I can distinguish an inconclusive result from success.
   - Remove final observations, revoke an adapter, expire a reference, send a known incompatible schema and corrupt a manifest. Verify documented failure responses and no unexpected downstream calls.
-- [ ] **M4.4** As an integrator, I can mix supported releases.
+- [x] **M4.4** As an integrator, I can mix supported releases.
   - Exercise candidate/candidate and both directions against the previous supported contract. Record per-client, per-server results and upgrade order. For first release use a frozen beta baseline. Save a complete evidence chain and a regression fixture.
+  - All 30 combinations passed at the tested candidate. The manifest attestation and the archived trial, matrix and regression digests verified. [Acceptance evidence](docs/engineering/m4-evidence.md#acceptance)
 
 **Exit** A replayable integration report binds all five build digests and the tested contract versions. See the [integration evidence](docs/engineering/m4-evidence.md).
 
