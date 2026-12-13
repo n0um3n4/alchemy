@@ -16,7 +16,7 @@ mod parser;
 mod snapshot;
 mod store;
 
-use snapshot::{Snapshot, Source};
+use snapshot::{GraphView, Snapshot, Source};
 use store::{Kind, Store};
 
 const TOOLS: &[(&str, &str)] = &[
@@ -155,8 +155,8 @@ fn register_diff(
 
 fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, FailureCode> {
     let diff: Diff = store.get(Kind::Diff, id)?;
-    let base: Snapshot = store.get(Kind::Snapshot, &diff.base)?;
-    let head: Snapshot = store.get(Kind::Snapshot, &diff.head)?;
+    let base: GraphView = store.get(Kind::Snapshot, &diff.base)?;
+    let head: GraphView = store.get(Kind::Snapshot, &diff.head)?;
     let changed: BTreeSet<_> = diff
         .files
         .iter()
@@ -183,7 +183,7 @@ fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value
         _ => &[],
     };
     let unresolved = base.unresolved.len() + head.unresolved.len();
-    let coverage = if base.coverage() == "complete" && head.coverage() == "complete" {
+    let coverage = if unresolved == 0 && base.exclusions.is_empty() && head.exclusions.is_empty() {
         "complete"
     } else {
         "partial"
@@ -227,8 +227,8 @@ fn explain(store: &Store, id: &str, module: &str) -> Result<Value, FailureCode> 
     }
     let report: Report = store.get(Kind::Report, id)?;
     let diff: Diff = store.get(Kind::Diff, &report.diff_id)?;
-    let base: Snapshot = store.get(Kind::Snapshot, &diff.base)?;
-    let head: Snapshot = store.get(Kind::Snapshot, &diff.head)?;
+    let base: GraphView = store.get(Kind::Snapshot, &diff.base)?;
+    let head: GraphView = store.get(Kind::Snapshot, &diff.head)?;
     let path = [&base.edges, &head.edges]
         .into_iter()
         .filter_map(|edges| graph::shortest_path(edges, &module, &report.changed))

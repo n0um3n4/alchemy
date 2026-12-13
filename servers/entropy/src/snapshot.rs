@@ -74,6 +74,15 @@ impl Snapshot {
     }
 }
 
+// Impact queries verify the sealed snapshot and only decode the graph fields.
+#[derive(Deserialize)]
+pub struct GraphView {
+    pub sources: BTreeMap<String, Source>,
+    pub edges: Vec<Edge>,
+    pub unresolved: Vec<Unresolved>,
+    pub exclusions: BTreeMap<String, usize>,
+}
+
 pub fn read(
     root: &Path,
     id: &str,
