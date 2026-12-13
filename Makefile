@@ -319,6 +319,7 @@ build-probe:
 	cd probes/elixir && mix compile --warnings-as-errors
 
 test-probe: build-probe ## Exercise the test-only MCP probes after fetching probes/elixir dependencies
+	cd probes/elixir && mix run --no-compile stdio_lifetime.exs
 	$(PYTHON) probes/check_stdio.py
 	cargo test --locked -p alchemy-stdio-probe --test sdk_client -- --include-ignored
 

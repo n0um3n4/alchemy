@@ -30,6 +30,7 @@ defmodule Alchemy.MCP.Stdio do
       session_id: id,
       server_module: server_module,
       task_supervisor: @task_supervisor,
+      owner: self(),
       pre_initialized: initialized,
       transport: [layer: Anubis.Server.Transport.STDIO, name: __MODULE__]
     )
