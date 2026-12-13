@@ -36,7 +36,10 @@ def binary():
 
 async def success(wire, meta, request_id, name, args):
     response = await wire.request(request_id, "tools/call", {**meta, "name": name, "arguments": args})
-    result = response["result"]
+    return checked_success(name, response["result"])
+
+
+def checked_success(name, result):
     assert not result["isError"], result
     content = result["structuredContent"]
     Draft202012Validator(TOOLS[name]["outputSchema"]).validate(content)
@@ -68,10 +71,21 @@ def read_artifact(path, table, artifact_id, workspace="lab"):
 
 async def finished(wire, meta, last_request, run_id):
     request_id = last_request + 1
+    busy = 0
     while True:
-        status = await success(wire, meta, request_id, "ackcident_status", {"run_id": run_id})
-        if status["state"] in ("completed", "failed", "cancelled"):
-            return request_id, status
+        response = await wire.request(request_id, "tools/call", {
+            **meta, "name": "ackcident_status", "arguments": {"run_id": run_id},
+        })
+        result = response["result"]
+        if result["isError"]:
+            await check_tool_failure(wire, response, "busy", "backoff")
+            busy += 1
+            assert busy <= 4, "ACKcident status remained busy for five consecutive polls"
+        else:
+            status = checked_success("ackcident_status", result)
+            busy = 0
+            if status["state"] in ("completed", "failed", "cancelled"):
+                return request_id, status
         request_id += 1
         await asyncio.sleep(0.05)
 
