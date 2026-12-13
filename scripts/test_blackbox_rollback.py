@@ -54,7 +54,10 @@ def build_fault(destination):
     rule.write_text(faulty, encoding="utf8")
     shutil.copytree(ROOT / "elixir/blackbox/deps", project / "deps")
     for args in (["compile", "--warnings-as-errors"], ["escript.build"]):
-        subprocess.run(["mix", *args], cwd=project, check=True, capture_output=True, timeout=120)
+        built = subprocess.run(["mix", *args], cwd=project, capture_output=True, timeout=120)
+        if built.returncode:
+            diagnostics = (built.stderr + built.stdout).decode(errors="replace")[-2048:]
+            raise RuntimeError(f"Disposable rule build failed during {args[0]}\n{diagnostics}")
     return project / "blackbox", {"clean_rule_sha256": sha256(clean.encode()).hexdigest(),
                                   "faulty_rule_sha256": checksum(rule)}
 
