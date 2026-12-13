@@ -38,7 +38,7 @@ At M3, add versioned investigation rules and independently labeled data. Freeze 
 
 Integrate with ACKcident and the optional Synapse adapter at M4. Complete the following in M5 before the [shared M6 release decision](../../../ROADMAP.md).
 
-- [ ] **BBX-3.1** As a suite integrator, I can trace an agent's finding back to the original events.
+- [x] **BBX-3.1** As a suite integrator, I can trace an agent's finding back to the original events.
   - Run both M4 traces through direct and delegated investigation. Compare evidence and gap sets, test revoked source access and prove that imported strings cannot trigger tool calls.
   - `make test-m5-delegation` replays the recorded RabbitMQ traces and a generated sequence gap on both MCP revisions. It resolves every cited event and records the direct report, delegated references and observed downstream calls in `dist/m5-delegation.json`.
 - [ ] **BBX-3.2** As a reviewer, I can evaluate the accuracy of each rule.

@@ -42,7 +42,7 @@ M3 adds two more nodes and realistic failure conditions. Publish a repeatable se
 
 At M4, enable the registered Blackbox adapter only for the suite integration fixture. Complete the following in M5. Suite GA is a separate M6 decision under the [shared roadmap](../../../ROADMAP.md).
 
-- [ ] **SYN-3.1** As a user, I can delegate a synthetic failure investigation to Blackbox.
+- [x] **SYN-3.1** As a user, I can delegate a synthetic failure investigation to Blackbox.
   - Replay the M4 fixture over stdio with the adapter disabled, enabled and revoked. Check the artifact chain, denied calls, version mismatch handling and absence of raw trace content from model inputs.
   - Build both escripts and run `make test-m5-delegation M4_EVIDENCE_DIR=/path/to/integration-evidence`. The disposable test checks the archived trace digests, revocation and the downstream schema guard. It observes zero model dispatches and verifies that a trace-only marker stays out of Synapse messages and results.
 - [ ] **SYN-3.2** As a platform operator, I can verify the scheduler's performance envelope.
