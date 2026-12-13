@@ -22,6 +22,7 @@ use tokio::sync::Semaphore;
 const MAX_BYTES: usize = 1024 * 1024;
 const QUOTA: u32 = 16 * 1024 * 1024;
 const GRANT_SECONDS: i64 = 24 * 60 * 60;
+const MAX_CONCURRENT: usize = 4;
 const TOOLS: &[(&str, &str)] = &[
     (
         "paradox_check",
@@ -62,7 +63,7 @@ impl Paradox {
         Ok(Self {
             path,
             workspace: workspace.into(),
-            permits: Semaphore::new(4),
+            permits: Semaphore::new(MAX_CONCURRENT),
             limits: RegisterLimits::default(),
         })
     }
@@ -243,9 +244,10 @@ async fn run() -> Result<ExitCode, FailureCode> {
             match (mode.to_str(), tail) {
                 (Some("stdio"), []) => {
                     let build_sha256 = build_identity()?;
-                    let handler = ToolServer::new(
+                    let handler = ToolServer::with_concurrency(
                         "paradox",
                         TOOLS,
+                        MAX_CONCURRENT,
                         move |tool: &str, args: JsonObject, cancelled: &dyn Fn() -> bool| {
                             paradox.dispatch(tool, args, &build_sha256, cancelled)
                         },
@@ -277,6 +279,9 @@ async fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod qualification;
 
 #[cfg(test)]
 mod tests {

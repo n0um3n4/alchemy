@@ -132,12 +132,24 @@ impl<F> ToolServer<F> {
         registered: &[(&'static str, &'static str)],
         dispatch: F,
     ) -> Result<Self, FailureCode> {
+        Self::with_concurrency(name, registered, 1, dispatch)
+    }
+
+    pub fn with_concurrency(
+        name: &'static str,
+        registered: &[(&'static str, &'static str)],
+        limit: usize,
+        dispatch: F,
+    ) -> Result<Self, FailureCode> {
+        if !(1..=Semaphore::MAX_PERMITS).contains(&limit) {
+            return Err(FailureCode::InvalidInput);
+        }
         let tools = product_tools(registered)?;
         Ok(Self {
             name,
             tools,
             dispatch: Arc::new(dispatch),
-            admission: Arc::new(Semaphore::new(1)),
+            admission: Arc::new(Semaphore::new(limit)),
         })
     }
 }

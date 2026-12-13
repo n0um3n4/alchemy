@@ -80,7 +80,7 @@ async def cancel(wire, meta, request_id):
     await wire.send({"method": "notifications/cancelled", "params": {**meta, "requestId": request_id}})
 
 
-async def rust_pressure(cwd, command, tools, tool, arguments, rows, *, database=None, trace=None):
+async def rust_pressure(cwd, command, tools, tool, arguments, rows, *, limit=1, database=None, trace=None):
     modes = {}
     for mode in ("deadline", "cancel", "disconnect"):
         count = rows()
@@ -90,30 +90,35 @@ async def rust_pressure(cwd, command, tools, tool, arguments, rows, *, database=
             with (locked(database) if database else nullcontext()):
                 started = monotonic()
                 outstanding = await burst(wire, meta, 24, tool, arguments)
-                for _ in range(23):
+                rejected = 24 - limit
+                for _ in range(rejected):
                     refused = await wire.receive()
                     assert code(refused) == "busy", refused
                     outstanding.remove(refused["id"])
-                assert {(await wire.diagnostic())["code"] for _ in range(23)} == {"busy"}
-                active, = outstanding
+                assert {(await wire.diagnostic())["code"] for _ in range(rejected)} == {"busy"}
+                assert len(outstanding) == limit
                 peak = resident_peak(pid)
                 if mode == "deadline":
-                    result = await wire.receive()
-                    assert result["id"] == active and code(result) == "deadline", result
-                    assert (await wire.diagnostic())["code"] == "deadline"
+                    failures = [await wire.receive() for _ in outstanding]
+                    assert {result["id"] for result in failures} == outstanding, failures
+                    assert {code(result) for result in failures} == {"deadline"}, failures
+                    assert {(await wire.diagnostic())["code"] for _ in outstanding} == {"deadline"}
                 elif mode == "cancel":
-                    await cancel(wire, meta, active)
+                    for active in sorted(outstanding):
+                        await cancel(wire, meta, active)
                     assert (await wire.request(100, "tools/list", meta))["result"]["tools"]
                 stdout, stderr = await wire.finish()
                 assert wire.process.returncode == 0
                 if mode == "disconnect" and stdout:
-                    drained = json.loads(stdout)
-                    assert drained["id"] == active and code(drained) == "deadline"
-                    assert json.loads(stderr) == drained["result"]["structuredContent"]
+                    drained = [json.loads(line) for line in stdout.splitlines()]
+                    assert {item["id"] for item in drained} <= outstanding
+                    assert all(code(item) == "deadline" for item in drained)
+                    diagnostics = [json.loads(line) for line in stderr.splitlines()]
+                    assert diagnostics == [item["result"]["structuredContent"] for item in drained]
                 else:
                     assert not stdout and not stderr, (mode, stdout, stderr)
         assert rows() == count
-        modes[mode] = {"admitted": 1, "busy": 23, "unowned_after_stop": 0,
+        modes[mode] = {"admitted": limit, "busy": rejected, "unowned_after_stop": 0,
                        "failure_code": "deadline" if mode == "deadline" else None,
                        "peak_rss_kib": peak, "elapsed_ms": round((monotonic() - started) * 1000)}
     async with start_probe(command[trace:] if trace else command, cwd) as recovered:
@@ -132,7 +137,7 @@ async def check_rust(cwd, tracer):
     paradox(PAR, cwd, "grant", state, SCOPE, "art_history")
     par = await rust_pressure(cwd, [*RUST_QUOTA, PAR, "stdio", state, SCOPE], PAR_TOOLS,
                               "paradox_check", {"history_id": "art_history"},
-                              lambda: records(database, "verdicts"), database=database)
+                              lambda: records(database, "verdicts"), limit=4, database=database)
 
     state = private(cwd, "ent_pressure")
     for variant, value in (("base", 1), ("head", 2)):
