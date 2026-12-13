@@ -80,31 +80,33 @@ async def recovered(wire, meta, state, cluster, broker, loss, restarted):
             "database_counts": counts, "open_connections": 0, "remaining_queues": 0}
 
 
-def audit(state, cluster, report):
+def audit(cases_by_journal, cluster, report):
     expected = {item["run_id"]: item["expected_counts"] for item in report["restarts"]}
-    artifacts = state / "artifacts.sqlite"
-    for case in report["cases"]:
-        assert case["state"] == "completed", case
-        run_id = case["run_id"]
-        effects = BOUNDARIES[case["scenario"]][case["variant"]]
-        assert run_id not in expected
-        expected[run_id] = (len(effects), 1, sum(effects))
-        history = read_artifact(artifacts, "histories", case["history_id"])
-        trace = read_artifact(artifacts, "failure_traces", case["trace_id"])
-        assert history["run_id"] == trace["run_id"] == run_id
-        assert history["payload"]["complete"]
-        assert [row["result"] for row in history["payload"]["operations"]] == effects
-        assert sum(row["event"] == "committed" for row in trace["payload"]["events"]) == sum(effects)
+    for state, cases in cases_by_journal.items():
+        artifacts = state / "artifacts.sqlite"
+        for case in cases:
+            assert case["state"] == "completed", case
+            run_id = case["run_id"]
+            effects = BOUNDARIES[case["scenario"]][case["variant"]]
+            assert run_id not in expected
+            expected[run_id] = (len(effects), 1, sum(effects))
+            history = read_artifact(artifacts, "histories", case["history_id"])
+            trace = read_artifact(artifacts, "failure_traces", case["trace_id"])
+            assert history["run_id"] == trace["run_id"] == run_id
+            assert history["payload"]["complete"]
+            assert [row["result"] for row in history["payload"]["operations"]] == effects
+            assert sum(row["event"] == "committed" for row in trace["payload"]["events"]) == sum(effects)
+        with closing(sqlite3.connect(artifacts)) as connection:
+            for table in ("histories", "failure_traces"):
+                assert connection.execute(f"SELECT count(*) FROM {table}").fetchone() == (len(cases),)
     counts = independent_counts(cluster)
     mismatches = sorted(run_id for run_id in expected.keys() | counts.keys()
                         if expected.get(run_id) != counts.get(run_id))
     report["audit"] = {"runs_reconciled": len(expected), "mismatched_runs": mismatches,
-                       "active_leases": active(state), "connections": int(connection_count(cluster))}
+                       "active_leases": sum(active(state) for state in cases_by_journal),
+                       "connections": int(connection_count(cluster))}
     assert report["audit"] == {"runs_reconciled": len(expected), "mismatched_runs": [],
                                "active_leases": 0, "connections": 0}
-    with closing(sqlite3.connect(artifacts)) as connection:
-        for table in ("histories", "failure_traces"):
-            assert connection.execute(f"SELECT count(*) FROM {table}").fetchone() == (len(report["cases"]),)
 
 
 async def soak(cluster, broker, cwd, output, report):
@@ -150,7 +152,7 @@ async def soak(cluster, broker, cwd, output, report):
         assert cells == {
             (backend, scenario, variant) for backend in ("otp", "rabbitmq") for scenario, variant in CELLS
         }
-    audit(state, cluster, report)
+    audit({state: report["cases"]}, cluster, report)
     assert not broker.queues()
 
 

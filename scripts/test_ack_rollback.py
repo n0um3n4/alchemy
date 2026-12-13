@@ -20,7 +20,7 @@ from disposable_rabbitmq import disposable_rabbitmq, verify_namespace
 from package_candidates import MANIFEST, check_package, checksum, package_manifest
 from test_ack_control import decision, launch
 from test_ack_soak import audit, interrupt, recovered, save
-from test_ackcident import MODERN, ROOT, TOOLS, finished, initialize_tools, start_probe, success
+from test_ackcident import MODERN, ROOT, TOOLS, finished, initialize_tools, records, start_probe, success
 from test_m4_compat import commit
 
 
@@ -92,7 +92,7 @@ async def rehearse(work, cluster, broker, report, args):
         meta = await initialize_tools(wire, MODERN, TOOLS)
         number = await run_cases(wire, meta, state, canary, 10, report, "canary", cluster)
         assert len(report["cases"]) == CANARY_TOTAL
-        audit(state, cluster, report)
+        audit({state: report["cases"]}, cluster, report)
         assert not broker.queues()
         report["canary_audit"] = report.pop("audit")
         if args.stage == "canary":
@@ -110,6 +110,7 @@ async def rehearse(work, cluster, broker, report, args):
         meta = await initialize_tools(wire, MODERN, TOOLS)
         recovery = await recovered(wire, meta, state, cluster, broker, report["withdrawn"], started)
         assert saved_artifacts(state) == original_artifacts
+        report["preserved_artifacts"] = original_artifacts
         restored = await success(wire, meta, 5, "ackcident_status", {"run_id": playback["run_id"]})
         assert restored == status
         report["restarts"].append(recovery)
@@ -117,20 +118,33 @@ async def rehearse(work, cluster, broker, report, args):
         request = {"scenario": "no_fault", "variant": "idempotent", "seed": 0,
                    "backend": "otp", "request_key": "rollback_one_slot"}
         accepted = await success(wire, meta, 6, "ackcident_run", request)
-        number, smoke = await finished(wire, meta, 6, accepted["run_id"])
+        _, smoke = await finished(wire, meta, 6, accepted["run_id"])
         assert smoke["state"] == "completed"
         report["cases"].append({**request, **smoke, "group": "rollback_one_slot"})
         report["rollback_transcript"] = list(wire.events)
 
-        matrix = {backend: workload(args.per_cell) for backend in BACKENDS}
-        await run_cases(wire, meta, state, matrix, number, report, "previous", cluster)
         assert await wire.finish() == (b"", b"")
-    audit(state, cluster, report)
+
+    cases_by_journal = {state: list(report["cases"])}
+    report["matrix_journal_runs"] = {}
+    for backend in BACKENDS:
+        journal = work / f"matrix_{backend}"
+        plan = workload(args.per_cell)
+        start = len(report["cases"])
+        async with start_probe(command(previous, journal, cluster, broker), work) as wire:
+            meta = await initialize_tools(wire, MODERN, TOOLS)
+            await run_cases(wire, meta, journal, {backend: plan}, 10, report, "previous", cluster)
+            assert await wire.finish() == (b"", b"")
+        retained = records(journal / "runs.sqlite", "runs")
+        assert retained == len(plan)
+        report["matrix_journal_runs"][backend] = retained
+        cases_by_journal[journal] = report["cases"][start:]
+
+    audit(cases_by_journal, cluster, report)
     assert not broker.queues()
     final_artifacts = saved_artifacts(state)
     for kind, entries in original_artifacts.items():
         assert all(final_artifacts[kind][key] == digest for key, digest in entries.items())
-    report["preserved_artifacts"] = original_artifacts
     report["remaining_broker_queues"] = 0
 
 
