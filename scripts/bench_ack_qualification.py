@@ -7,6 +7,7 @@ import json
 from math import ceil
 import os
 from pathlib import Path
+import platform
 import random
 import secrets
 import shlex
@@ -110,8 +111,11 @@ def broker_worker(distribution, socket, state, host_net, per_cell, uid, gid):
         os.setuid(int(uid))
     binaries = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
     cluster = Cluster(binaries, Path(socket))
+    started = monotonic()
     with disposable_rabbitmq(Path(distribution), int(host_net)) as broker:
+        broker_start_ms = round((monotonic() - started) * 1000)
         result = asyncio.run(run_backend(Path(state), cluster, "rabbitmq", int(per_cell), port=broker.port))
+        result["broker_start_ms"] = broker_start_ms
         result["remaining_broker_queues"] = len(broker.queues())
         print(json.dumps(result))
 
@@ -133,9 +137,13 @@ def summarize(report, counts, per_cell):
         actual = counts.get(case["run_id"])
         case["database_counts"] = actual
         case["matched"] = actual == expected and case["state"] == "completed"
+    expected_runs = {case["run_id"] for case in [*report["warmup"], *report["cases"]]}
+    unmatched_database_runs = sorted(set(counts) - expected_runs)
     summary = {
-        "completed_trials": len(durations),
+        "recorded_trials": len(durations),
+        "completed_trials": sum(case["state"] == "completed" for case in report["cases"]),
         "mismatches": sum(not case["matched"] for case in report["cases"]),
+        "unmatched_database_runs": unmatched_database_runs,
         "latency_ms": {f"p{percentile}": durations[ceil(len(durations) * percentile / 100) - 1]
                        for percentile in (50, 95, 99)},
         "maximum_ms": max(durations),
@@ -143,6 +151,7 @@ def summarize(report, counts, per_cell):
     return {
         **summary,
         "passed": len(durations) == per_cell * 8 and summary["mismatches"] == 0
+        and not unmatched_database_runs
         and all(case["matched"] for case in report["warmup"])
         and report["maximum_observed_active"] == CONCURRENCY
         and summary["latency_ms"]["p95"] <= 5000 and summary["latency_ms"]["p99"] <= 10000
@@ -151,19 +160,46 @@ def summarize(report, counts, per_cell):
     }
 
 
+def runner_configuration():
+    group = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                  if line.startswith("0::")), None)
+    limits = {}
+    if group is not None:
+        directory = Path("/sys/fs/cgroup") / group.lstrip("/")
+        for name in ("memory.max", "memory.swap.max"):
+            field = directory / name
+            if field.exists():
+                value = field.read_text().strip()
+                limits[name] = int(value) if value != "max" else None
+    return {
+        "kernel": platform.release(),
+        "cpu_affinity": sorted(os.sched_getaffinity(0)),
+        "host_memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"),
+        "cgroup_limits_bytes": limits,
+    }
+
+
 def main(args):
+    runner = runner_configuration()
+    if args.reference_runner:
+        assert args.per_cell == 125 and len(runner["cpu_affinity"]) == 4, runner
+        assert runner["cgroup_limits_bytes"] == {"memory.max": 8 * 1024**3, "memory.swap.max": 0}, runner
+
     reports = {}
     summaries = {}
     versions = {}
     with TemporaryDirectory(prefix="alchemy-ack-qualification-") as directory:
         state = Path(directory)
         for backend in ("otp", "rabbitmq"):
+            started = monotonic()
             with disposable_postgres() as cluster:
                 cluster.sql((LAB / "priv/lab.sql").read_text(encoding="utf8"))
+                database_setup_ms = round((monotonic() - started) * 1000)
                 if backend == "otp":
                     report = asyncio.run(run_backend(state / backend, cluster, backend, args.per_cell))
                 else:
                     report = run_broker(args, cluster, state / backend, reports)
+                report["database_setup_ms"] = database_setup_ms
                 reports[backend] = report
                 summaries[backend] = summarize(report, independent_counts(cluster), args.per_cell)
                 versions[backend] = cluster.sql("SHOW server_version;", read_only=True)
@@ -172,9 +208,9 @@ def main(args):
         with path.open("rb") as executable:
             binaries[component] = file_digest(executable, "sha256").hexdigest()
     observation = {
+        "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "build_sha256": binaries, "postgresql": versions, "concurrency": CONCURRENCY,
-        "trials_per_cell": args.per_cell, "cpu_affinity": sorted(os.sched_getaffinity(0)),
-        "host_memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"),
+        "trials_per_cell": args.per_cell, "runner": runner,
         "quantile_method": "nearest rank", "warm_cache": "four unmeasured admission probes per backend",
         "summaries": summaries, "runs": reports,
     }
@@ -212,4 +248,6 @@ if __name__ == "__main__":
     parser.add_argument("--rabbitmq-root", required=True, type=Path)
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--per-cell", type=int, choices=range(1, 126), default=125)
+    parser.add_argument("--reference-runner", action="store_true",
+                        help="Require the full workload within the four-CPU, 8 GiB reference limits.")
     main(parser.parse_args())

@@ -1,0 +1,54 @@
+name: ACKcident reference workload
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  workload:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: '27.3.4.21'
+          elixir-version: '1.18.4'
+          version-type: strict
+      - name: Build the pinned controller and worker
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          python3 -m venv .venv
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+          .venv/bin/pip install -r requirements-dev.txt
+          (cd elixir/ackcident && MIX_ENV=test mix deps.get --check-locked)
+          make build-ack-lab
+          cargo build --locked --release -p ackcident
+      - name: Prepare the disposable broker
+        run: |
+          broker_archive="$RUNNER_TEMP/alchemy-rabbitmq-4.3.6.tar.xz"
+          curl --fail --location --retry 2 \
+            https://github.com/rabbitmq/rabbitmq-server/releases/download/v4.3.6/rabbitmq-server-generic-unix-4.3.6.tar.xz \
+            --output "$broker_archive"
+          printf '%s  %s\n' aa0ff5de9ff0136dc42eba21dc3a973cc3b286437cdba0f45556e890509c1614 "$broker_archive" | sha256sum --check
+          tar -xf "$broker_archive" -C "$RUNNER_TEMP"
+      - name: Run four slots under the reference memory limit
+        run: |
+          sudo -n systemd-run --quiet --wait --pipe --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
+            --property=MemoryMax=8G --property=MemorySwapMax=0 \
+            /usr/bin/env PATH="$PATH" LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
+            "ERL_FLAGS=-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4" \
+            python3 scripts/bench_ack_qualification.py --reference-runner \
+            --rabbitmq-root "$RUNNER_TEMP/rabbitmq_server-4.3.6" \
+            --namespace "sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 'ERL_FLAGS=-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'"
+      - name: Archive timings and failures
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ack-reference-workload
+          path: dist/ack-3-*.json
+          retention-days: 30
