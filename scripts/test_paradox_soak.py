@@ -21,7 +21,7 @@ from bench_paradox_qualification import (EXE, MODERN, ROOT, SEED, TOOLS, durable
 from qualification_runner import runner_configuration
 from test_ack_limits import resident_peak
 from test_m4_compat import commit
-from test_paradox import call, check_tool_failure
+from test_paradox import call
 
 
 TARGET = 7_200
@@ -68,30 +68,46 @@ async def cancellation_wave(wire, meta, first, cancelled, retained):
     return answers
 
 
-async def drain_slots(wire, meta, number, verdict):
-    """Wait for cancelled work to release admission using read-only observations."""
+async def drain_slots(wire, meta, number, state, verdict):
+    """Hold all four read probes so an overloaded fifth proves live capacity."""
     started = monotonic()
     deadline = started + 1
     refused = 0
+    bursts = 0
     while monotonic() < deadline:
-        expected = set(range(number, number + SLOTS))
-        for request in sorted(expected):
-            await wire.send({"id": request, "method": "tools/call", "params": {
-                **meta, "name": "paradox_explain", "arguments": {"verdict_id": verdict},
-            }})
-        busy = 0
-        for _ in expected.copy():
-            reply = await wire.receive()
-            expected.remove(reply["id"])
+        pending = set(range(number, number + SLOTS + 1))
+        with closing(sqlite3.connect(state / "artifacts.sqlite", timeout=0.1)) as guard:
+            try:
+                guard.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                    raise
+                continue
+            for request in sorted(pending):
+                await wire.send({"id": request, "method": "tools/call", "params": {
+                    **meta, "name": "paradox_explain", "arguments": {"verdict_id": verdict},
+                }})
+            first = await asyncio.wait_for(wire.receive(), max(0.001, deadline - monotonic()))
+            assert first["result"]["isError"], first
+            guard.rollback()
+        answers = [first, *[await wire.receive() for _ in range(SLOTS)]]
+        assert {reply["id"] for reply in answers} == pending
+        failures = {}
+        for reply in answers:
+            body = reply["result"]["structuredContent"]
             if reply["result"]["isError"]:
-                await check_tool_failure(wire, reply, "busy", "backoff")
-                busy += 1
+                assert (body["code"], body["retry"]) == ("busy", "backoff"), body
+                failures[body["correlation_id"]] = body
             else:
-                assert reply["result"]["structuredContent"]["verdict_id"] == verdict
-        refused += busy
-        if not busy:
-            return {"elapsed_ms": (monotonic() - started) * 1_000, "transient_busy": refused}
-        number += SLOTS
+                assert body["verdict_id"] == verdict, body
+        diagnostics = [await wire.diagnostic() for _ in failures]
+        assert {body["correlation_id"]: body for body in diagnostics} == failures
+        bursts += 1
+        refused += len(failures) - 1
+        if len(failures) == 1:
+            return {"elapsed_ms": (monotonic() - started) * 1_000, "transient_busy": refused,
+                    "overload_controls": bursts}
+        number += SLOTS + 1
         await asyncio.sleep(0.004)
     raise AssertionError(f"Checker admission stayed full after cancellation ({refused} refused probes)")
 
@@ -110,17 +126,18 @@ async def segment(work, duration_left, build, sequence, smoke):
             meta = await initialize_tools(wire, MODERN, TOOLS)
             started = monotonic()
             blocks = 0
-            limit = 12 if smoke else MAX_BLOCKS_PER_STORE
-            while blocks < limit and (smoke or not blocks or monotonic() - started < duration_left):
+            while blocks < MAX_BLOCKS_PER_STORE and (smoke or not blocks or monotonic() - started < duration_left):
                 first = 10 + blocks * CALLS_PER_BLOCK
                 for slot in range(4):
                     base = (blocks + slot) % len(plan)
                     cases = [plan[(base + index) % len(plan)] for index in range(SLOTS)]
-                    results.extend(await wave(wire, meta, cases, first + slot * SLOTS))
+                    answers = await wave(wire, meta, cases, first + slot * SLOTS)
+                    wrong = [answer for answer in answers if not answer["correct"]]
+                    assert not wrong, {"segment": sequence, "block": blocks, "wave": slot, "unexpected": wrong}
+                    results.extend(answers)
                 results.extend(await cancellation_wave(wire, meta, first + 16, cancelled, plan[:2]))
-                wrong = [sample for sample in results[-18:] if not sample["correct"]]
-                assert not wrong, {"segment": sequence, "block": blocks, "unexpected": wrong}
-                drains.append(await drain_slots(wire, meta, 100_000 + blocks * 2_048,
+                assert all(sample["correct"] for sample in results[-CANCELS_PER_BLOCK:]), results[-CANCELS_PER_BLOCK:]
+                drains.append(await drain_slots(wire, meta, 100_000 + blocks * 2_048, state,
                                                results[-1]["observed"]["verdict_id"]))
                 wire.events.clear()
                 blocks += 1
@@ -136,7 +153,8 @@ async def segment(work, duration_left, build, sequence, smoke):
         verdict_digest = sha256("".join(row["artifact_sha256"] for row in results).encode()).hexdigest()
         return {"seconds": elapsed, "calls": blocks * CALLS_PER_BLOCK, "cancelled": blocks * CANCELS_PER_BLOCK,
                 "uncancelled": len(results), "peak_rss_kib": memory, "stored_rows": counts,
-                "cancellation_drains": drains, "verdict_sha256": verdict_digest, "verdicts": dict(Counter(row["observed"]["verdict"] for row in results))}
+                "cancellation_drains": drains, "verdict_sha256": verdict_digest,
+                "verdicts": dict(Counter(row["observed"]["verdict"] for row in results))}
 
 
 async def recovered(cwd, state):
@@ -210,6 +228,9 @@ def main(args):
         total = sum(item["calls"] for item in report["segments"])
         cancelled = sum(item["cancelled"] for item in report["segments"])
         report["passed"] = 10 * cancelled == total and elapsed >= report["target_seconds"]
+    except (AssertionError, RuntimeError, TimeoutError, sqlite3.Error) as failure:
+        report["failure"] = {"kind": type(failure).__name__, "detail": str(failure)[:4096]}
+        raise
     finally:
         output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     assert report["passed"], output
