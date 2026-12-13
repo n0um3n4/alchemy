@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use alchemy_contracts::tool_failure::FailureCode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -12,14 +13,24 @@ pub struct Edge {
     pub end_line: usize,
 }
 
-pub fn dependents(edges: &[Edge], changed: &BTreeSet<String>) -> BTreeSet<String> {
+pub fn dependents(
+    edges: &[Edge],
+    changed: &BTreeSet<String>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<BTreeSet<String>, FailureCode> {
     let mut reverse = BTreeMap::<&str, Vec<&str>>::new();
-    for edge in edges {
+    for (index, edge) in edges.iter().enumerate() {
+        if index.is_multiple_of(1024) && cancelled() {
+            return Err(FailureCode::Cancelled);
+        }
         reverse.entry(&edge.to).or_default().push(&edge.from);
     }
     let mut queue: VecDeque<&str> = changed.iter().map(String::as_str).collect();
     let mut seen = changed.clone();
     while let Some(node) = queue.pop_front() {
+        if cancelled() {
+            return Err(FailureCode::Cancelled);
+        }
         for &dependent in reverse.get(node).into_iter().flatten() {
             if seen.insert(dependent.into()) {
                 queue.push_back(dependent);
@@ -27,7 +38,7 @@ pub fn dependents(edges: &[Edge], changed: &BTreeSet<String>) -> BTreeSet<String
         }
     }
     seen.retain(|module| !changed.contains(module));
-    seen
+    Ok(seen)
 }
 
 pub fn shortest_path(edges: &[Edge], start: &str, targets: &BTreeSet<String>) -> Option<Vec<Edge>> {

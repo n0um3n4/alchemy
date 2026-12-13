@@ -19,6 +19,7 @@ mod store;
 use snapshot::{GraphView, Snapshot, Source};
 use store::{Kind, Store};
 
+const MAX_CONCURRENT: usize = 4;
 const TOOLS: &[(&str, &str)] = &[
     (
         "entropy_index",
@@ -156,6 +157,9 @@ fn register_diff(
 fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, FailureCode> {
     let diff: Diff = store.get(Kind::Diff, id)?;
     let base: GraphView = store.get(Kind::Snapshot, &diff.base)?;
+    if cancelled() {
+        return Err(FailureCode::Cancelled);
+    }
     let head: GraphView = store.get(Kind::Snapshot, &diff.head)?;
     let changed: BTreeSet<_> = diff
         .files
@@ -171,8 +175,8 @@ fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value
     if changed.len() > MAX_ENTROPY_ARTIFACT_ENTRIES {
         return Err(FailureCode::Busy);
     }
-    let mut affected = graph::dependents(&base.edges, &changed);
-    affected.extend(graph::dependents(&head.edges, &changed));
+    let mut affected = graph::dependents(&base.edges, &changed, cancelled)?;
+    affected.extend(graph::dependents(&head.edges, &changed, cancelled)?);
     if affected.len() > MAX_ENTROPY_ARTIFACT_ENTRIES {
         return Err(FailureCode::Busy);
     }
@@ -280,9 +284,10 @@ async fn run() -> Result<ExitCode, FailureCode> {
     )?;
     let value = match (mode.to_str(), rest) {
         (Some("stdio"), []) => {
-            let handler = ToolServer::new(
+            let handler = ToolServer::with_concurrency(
                 "entropy",
                 TOOLS,
+                MAX_CONCURRENT,
                 move |tool: &str, args: JsonObject, cancelled: &dyn Fn() -> bool| {
                     dispatch(&store, tool, args, cancelled)
                 },

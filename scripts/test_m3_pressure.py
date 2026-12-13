@@ -151,7 +151,7 @@ async def check_rust(cwd, tracer):
               "-e", "trace=open,openat,openat2", "-e", "inject=open,openat,openat2:delay_enter=5500ms"]
     ent = await rust_pressure(cwd, [*prefix, *RUST_QUOTA, ENTROPY, "stdio", state, SCOPE], ENT_TOOLS,
                               "entropy_impact", {"diff_id": "change"},
-                              lambda: len(list((state / SCOPE).glob("report_*.data"))), trace=len(prefix))
+                              lambda: len(list((state / SCOPE).glob("report_*.data"))), limit=4, trace=len(prefix))
     assert "(DELAYED)" in (cwd / "trace.log").read_text(encoding="utf8")
     return {"paradox": par, "entropy": ent}
 
