@@ -73,8 +73,8 @@ def writer_waiting(cluster):
     """, read_only=True) == "t"
 
 
-def launch(executable, state, cluster, port=None):
-    command = [executable, "stdio", state, "lab", "--lab", LAB / "ackcident_lab", cluster.socket]
+def launch(executable, state, cluster, port=None, *, worker=LAB / "ackcident_lab"):
+    command = [executable, "stdio", state, "lab", "--lab", worker, cluster.socket]
     return command if port is None else [*command, "--rabbitmq", str(port)]
 
 
