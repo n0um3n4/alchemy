@@ -20,7 +20,7 @@ jobs:
           version-type: strict
       - name: Build the pinned controller and worker
         run: |
-          rustup toolchain install 1.92.0 --profile minimal
+          rustup toolchain install 1.92.0 --profile minimal --component rustfmt,clippy
           python3 -m venv .venv
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
           .venv/bin/pip install -r requirements-dev.txt
