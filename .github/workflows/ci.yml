@@ -152,6 +152,10 @@ jobs:
           make m4-evidence
       - name: Shadow Paradox against the frozen beta
         run: make test-paradox-shadow M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline"
+      - name: Restore a sealed Blackbox case after a faulty rule canary
+        run: |
+          make test-blackbox-rollback M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline" \
+            BBX_NETWORK_SANDBOX="sudo -n unshare --net --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
       - name: Recover Synapse after a database outage and restore the frozen beta
         run: |
           make test-synapse-outage M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline" \
@@ -172,6 +176,7 @@ jobs:
             dist/m4-regression.json
             dist/m4-manifest.json
             dist/m5-delegation.json
+            dist/bbx-3-rollback.json
             dist/par-3-shadow*.json
             dist/syn-3-outage.json
             dist/syn-blackbox-adapter.json

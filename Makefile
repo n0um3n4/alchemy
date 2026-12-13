@@ -158,6 +158,10 @@ test-blackbox-queue: build-blackbox ## Separate backlog trends from retry bursts
 test-blackbox-replay: build-blackbox ## Replay sealed traces with different workers, chunks, and rule revisions
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_replay.py
 
+.PHONY: test-blackbox-rollback
+test-blackbox-rollback: build-blackbox ## Detect a false finding and restore the prior sealed Blackbox case
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_rollback.py --beta-root "$(M4_BETA_ROOT)"
+
 .PHONY: test-blackbox-recovery
 test-blackbox-recovery: build-blackbox ## Verify interrupted trace imports and immutable retry behavior
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_recovery.py
