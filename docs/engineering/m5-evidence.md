@@ -2,6 +2,12 @@
 
 Each evidence bundle identifies its tested source and build. The suite qualification requires all five product reports and the suite review to refer to the same frozen candidate. See the [production criteria](../operations/production.md).
 
+## Candidate review bundle
+
+The local draft at `dist/m5-review-b93e969/` contains a review record for each of the five attested packages and a suite report, `suite.json`. The records tie the package identities to the capacity, integration, recovery, installation and isolation results and retain the incomplete Synapse trials. The bundle includes 51 report files and the redacted ACKcident withdrawal transcript. [Candidate archives](https://github.com/n0um3n4/alchemy/actions/runs/49084435071)
+
+Run `sha256sum --check SHA256SUMS` from the bundle directory to verify all 59 entries. The inventory SHA-256 is `7510c1cfcdaff83289da83e0413ecc1a0c35554b31af012dfbad866771dc68cf` and the suite report SHA-256 is `a00a7c22c58fe9a64a8a03782de21095d24a16a9c294d769f18d6a1dbe397317`. Verify the candidate archives against the pinned workflow and source commit before reviewing their results. [Package verification](../operations/candidate-packages.md)
+
 ## Performance and correctness
 
 | Server | Observed result | Evidence |
@@ -69,7 +75,11 @@ The packaged PostgreSQL schemas granted the ACKcident observer read access to fi
 
 The 2026-12-13 23:44 UTC OSV replay checked the same 108 package versions and reported zero matches. Its report `dist/m5-role-review-b93e969/candidate-advisories.json` has SHA-256 `0aeaf6fff752a5dd1074047818580c7e131f62436978502f6cd02d98f9be2685`. [Advisory scan replay](../operations/candidate-packages.md)
 
+The follow-up RustSec scan used advisory database revision `9af89d8dc6de67777f9d58b78106c8add835ea2b` and reported zero findings for the candidate lockfile. The redacted Gitleaks replay scanned the 212 commits reachable from the candidate and exited successfully. The review bundle includes the RustSec report and the Gitleaks scan metadata.
+
 The suite checks exercise both MCP revisions, scoped artifact reads, redacted fixture diagnostics and explicit adapter revocation. The attested Blackbox and Synapse executables also passed direct and delegated reads of the M4 traces, a missing-event control, disabled and revoked grants, and downstream schema rejection. The tests observed zero model dispatches. The packaged delegation report `dist/m5-delegation-b93e969-packaged.json` has SHA-256 `7450625fd58070e1cada1c0bf97e3708f7339c0af89e38c9841cc7200ac85158`. M5.2 still requires the independent threat and privilege review. M5.4 requires a second person to repeat the installation and removal steps and verify the package signatures. [M4 input evidence](m4-evidence.md) · [Installation and attestation instructions](../operations/candidate-packages.md)
+
+The follow-up delegation replay used the M4 manifest from the five-package integration run above and matched the Blackbox and Synapse executable digests against that manifest. Its report `dist/m5-role-review-b93e969/delegation.json` has SHA-256 `47927b8206f3d427b12e69463e8fefcfbae36689a484079771963f7eed84386c`.
 
 ## Recovery and rollback
 
