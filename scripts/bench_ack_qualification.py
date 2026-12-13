@@ -30,13 +30,14 @@ CONCURRENCY = 4
 TERMINAL = {"completed", "failed", "cancelled"}
 
 
-async def measure_wave(wire, meta, state, cases, backend, request, *, backoffs=None):
+async def measure_wave(wire, meta, state, cases, backend, request, *, backoffs=None, retry_admission=False):
     async def exchange(name, arguments):
         nonlocal request
         for attempt in range(5):
             request += 1
             response = await wire.request(request, "tools/call", {**meta, "name": name, "arguments": arguments})
-            if backoffs is None or not response["result"]["isError"]:
+            retry_busy = backoffs is not None and (name == "ackcident_status" or retry_admission)
+            if not retry_busy or not response["result"]["isError"]:
                 return checked_success(name, response["result"])
             correlation = await check_tool_failure(wire, response, "busy", "backoff")
             backoffs.append({"tool": name, "arguments": arguments, "correlation_id": correlation,
@@ -95,13 +96,15 @@ async def run_backend(state, cluster, backend, per_cell, *, port=None):
         meta = await initialize_tools(wire, MODERN, TOOLS)
         discovery_ms = round((monotonic() - started) * 1000)
         warmup = [{**case, "key": f"warm_{index}"} for index, case in enumerate(cases[:CONCURRENCY])]
-        request, first, _ = await measure_wave(wire, meta, state, warmup, backend, 10)
+        backoffs = []
+        request, first, _ = await measure_wave(wire, meta, state, warmup, backend, 10, backoffs=backoffs)
         results = []
         maximum_active = 0
         high_water = resident_peak(wire.process.pid)
         for offset in range(0, len(cases), CONCURRENCY):
             request, wave, admitted = await measure_wave(
                 wire, meta, state, cases[offset:offset + CONCURRENCY], backend, request,
+                backoffs=backoffs,
             )
             results.extend(wave)
             maximum_active = max(maximum_active, admitted)
@@ -109,7 +112,7 @@ async def run_backend(state, cluster, backend, per_cell, *, port=None):
             if any(case["state"] == "overdue" for case in wave):
                 break
         assert await wire.finish() == (b"", b"")
-    return {"discovery_ms": discovery_ms, "warmup": first, "cases": results,
+    return {"discovery_ms": discovery_ms, "warmup": first, "cases": results, "documented_backoffs": backoffs,
             "maximum_observed_active": maximum_active, "controller_peak_rss_kib": high_water,
             "active_after_eof": active(state)}
 

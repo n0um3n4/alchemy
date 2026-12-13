@@ -64,6 +64,7 @@ async def run_cases(wire, meta, state, cases, number, report, stage, cluster):
             tagged = [{**case, "key": f"{stage}_{backend}_{case['key']}"} for case in group]
             number, samples, active = await measure_wave(
                 wire, meta, state, tagged, backend, number, backoffs=report["documented_backoffs"],
+                retry_admission=True,
             )
             report["cases"].extend({**sample, "backend": backend, "group": stage} for sample in samples)
             failures = [sample for sample in samples
