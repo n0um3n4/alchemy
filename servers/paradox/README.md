@@ -27,6 +27,8 @@ Opening the store adds `verdict_analyses` to retain the model revision, SHA-256 
 
 The four-vCPU reference run at `8a7cada` used local ext4 storage and an 8 GiB cgroup with swap disabled. The highest reservation p95 across the three trials was 28.0 ms. The corresponding register p95 was 21.8 ms, overlapping register p99 was 76.9 ms and cancellation p99 was 0.054 ms. Peak RSS across all trials was 20,148 KiB. Every observed verdict matched its expected outcome, including 100 inconclusive overlap cases per trial. The report SHA-256 was `96d7045864f05be7455eade4ca7c8e663d08c2c2372045ecde24be7a8056b8ea`. [Reference run and raw observations](https://github.com/n0um3n4/alchemy/actions/runs/49058968535)
 
+Set `candidate_run` when dispatching the [reference workflow](../../.github/workflows/paradox-qualification.yml) to measure an attested archive. The workflow verifies the manifest, checks out the recorded source and records the package and executable digests. It builds the cancellation test separately from the packaged checker. Set `soak` to exercise the same archive for two hours.
+
 ## Soak and parser qualification
 
 The reference checker at `e09cd92ae64f17a4719a2d508e17ccf14e7e224b552acd14e9fefb24eb15b923` ran for 7,200.006 measured seconds on four vCPUs with an 8 GiB memory cap. The workload issued 547,420 requests and cancelled exactly 54,742. All 492,678 remaining verdicts matched their expected outcomes, including 73,135 inconclusives. The four slots recovered after every cancellation wave. The longest measured drain was 129.04 ms and peak RSS was 20,172 KiB.

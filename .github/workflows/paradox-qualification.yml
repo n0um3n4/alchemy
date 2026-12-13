@@ -1,37 +1,114 @@
 name: Paradox reference workload
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Candidate packaging run to measure
+        type: string
+        default: ''
+      soak:
+        description: Run the two-hour publication and cancellation soak
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
+  attestations: read
 
 jobs:
   latency:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: ${{ inputs.soak && 150 || 35 }}
     steps:
+      - name: Verify the requested candidate manifest
+        id: candidate
+        if: inputs.candidate_run != ''
+        env:
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$CANDIDATE_RUN" =~ ^[0-9]+$ ]]
+          packages="$RUNNER_TEMP/paradox-candidate"
+          gh run download "$CANDIDATE_RUN" -R "$GITHUB_REPOSITORY" -n candidate-packages -D "$packages"
+          source=$(jq -er '.source_commit | select(test("^([a-f0-9]{40}|[a-f0-9]{64})$"))' "$packages/candidate-manifest.json")
+          gh attestation verify "$packages/candidate-manifest.json" -R "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/candidate-packages.yml" \
+            --source-ref refs/heads/main --source-digest "$source" --deny-self-hosted-runners
+          printf 'source=%s\n' "$source" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: ${{ steps.candidate.outputs.source || github.sha }}
       - name: Build the checker and cancellation measurement
+        env:
+          CANDIDATE_SOURCE: ${{ steps.candidate.outputs.source }}
         run: |
           rustup toolchain install 1.92.0 --profile minimal --component rustfmt,clippy
           python3 -m venv .venv
           .venv/bin/pip install -r requirements-dev.txt
-          cargo build --locked --release -p paradox
+          if [[ -z "$CANDIDATE_SOURCE" ]]; then
+            cargo build --locked --release -p paradox
+          else
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/paradox-cancellation"
+            printf 'CARGO_TARGET_DIR=%s\n' "$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
+          fi
           cargo test --locked --release -p paradox --no-run
-      - name: Measure three trials with four slots and durable verification
+      - name: Install the exact Paradox executable
+        if: inputs.candidate_run != ''
         run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+          from tempfile import TemporaryDirectory
+
+          sys.path.insert(0, "scripts")
+          from package_candidates import MANIFEST, check_package, checksum, package_manifest
+
+          packages = Path(os.environ["RUNNER_TEMP"]) / "paradox-candidate"
+          manifest = package_manifest(packages)
+          source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          assert source == manifest["source_commit"]
+          executable = Path("target/release/paradox")
+          assert not executable.exists()
+          executable.parent.mkdir(parents=True, exist_ok=True)
+          with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+              installed = Path(directory)
+              check_package(packages, manifest, "paradox", installed)
+              shutil.copy2(installed / "bin/paradox", executable)
+          record = {"source_commit": source, "manifest_sha256": checksum(packages / MANIFEST),
+                    "archive_sha256": manifest["packages"]["paradox"]["sha256"],
+                    "build_sha256": checksum(executable)}
+          Path("dist").mkdir(exist_ok=True)
+          Path("dist/par-3-package.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf8")
+          PY
+      - name: Measure the selected workload with four slots
+        env:
+          RUN_SOAK: ${{ inputs.soak }}
+        run: |
+          if [[ "$RUN_SOAK" == true ]]; then
+            workload=(scripts/test_paradox_soak.py)
+          else
+            workload=(scripts/bench_paradox_qualification.py --reference-runner)
+          fi
           sudo -n systemd-run --quiet --wait --pipe --collect \
             --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
             --property=MemoryMax=8G --property=MemorySwapMax=0 --property=PrivateNetwork=yes \
             /usr/bin/env PATH="$PATH" LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
-            "$GITHUB_WORKSPACE/.venv/bin/python" scripts/bench_paradox_qualification.py \
-            --scratch "$RUNNER_TEMP" --reference-runner
+            "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}" \
+            "$GITHUB_WORKSPACE/.venv/bin/python" "${workload[@]}" --scratch "$RUNNER_TEMP"
       - name: Archive timings and verified outcomes
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: paradox-reference-workload
-          path: dist/par-3-qualification.json
+          path: |
+            dist/par-3-qualification.json
+            dist/par-3-soak.json
+            dist/par-3-package.json
           retention-days: 30
