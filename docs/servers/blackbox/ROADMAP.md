@@ -40,6 +40,7 @@ Integrate with ACKcident and the optional Synapse adapter at M4. Complete the fo
 
 - [ ] **BBX-3.1** As a suite integrator, I can trace an agent's finding back to the original events.
   - Run both M4 traces through direct and delegated investigation. Compare evidence and gap sets, test revoked source access and prove that imported strings cannot trigger tool calls.
+  - `make test-m5-delegation` replays the recorded RabbitMQ traces and a generated sequence gap on both MCP revisions. It resolves every cited event and records the direct report, delegated references and observed downstream calls in `dist/m5-delegation.json`.
 - [ ] **BBX-3.2** As a reviewer, I can evaluate the accuracy of each rule.
   - Publish the held-out labels, per-rule confusion matrices, abstention counts and contradictions. Require every RFC accuracy and evidence threshold to pass independently.
 - [ ] **BBX-3.3** As a platform operator, I can plan capacity for large offline investigations.

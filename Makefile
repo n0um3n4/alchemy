@@ -199,6 +199,11 @@ test-m4-compat: ## Check both MCP versions with a built candidate and frozen bet
 m4-evidence: ## Bind the full M4 trials and compatibility matrix to the same build
 	$(PYTHON) scripts/bind_m4_evidence.py
 
+.PHONY: test-m5-delegation
+M4_EVIDENCE_DIR ?= dist
+test-m5-delegation: ## Replay recorded M4 traces through Blackbox and Synapse
+	$(M2_PROCESS_SANDBOX) $(PYTHON) scripts/test_m5_delegation.py "$(M4_EVIDENCE_DIR)"
+
 test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent prototype installations
 	cargo build --locked --release -p ackcident -p paradox -p entropy
 	@for product in ackcident paradox blackbox entropy synapse; do \
