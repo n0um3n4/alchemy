@@ -56,3 +56,9 @@ each backend. The report at `dist/ack-2-matrix.json` also includes an MCP
 RabbitMQ replay and independent before and after counts. Stop the preview
 controller before restoring an earlier compatible build and retain the
 run journal and artifacts. [Broker setup and cleanup](../../docs/servers/ackcident/ADR.md#disposable-broker-ownership)
+
+## Qualification workload
+
+`make bench-ack-qualification ACK_RABBITMQ_ROOT=/absolute/path/to/rabbitmq_server-4.3.6` uses the optimized controller, the disposable PostgreSQL lab and an isolated RabbitMQ process. The benchmark admits waves of four jobs and runs 125 cases in each of eight cells per backend. It checks independent effects and acknowledgements, retains failures and reports warm p50, p95 and p99 separately from discovery and warmup. The results go to `dist/ack-3-workload.json`.
+
+Use `ACK_TRIALS_PER_CELL=2` for a rehearsal. For ACK-3.1 qualification, run the full workload on the dedicated Linux reference runner and record its hardware with the candidate build identities. [Acceptance criteria](../../docs/servers/ackcident/ROADMAP.md)

@@ -83,6 +83,12 @@ test-ack-beta: build-ack-lab ## Run the 400-case ACKcident beta matrix with a pi
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ack_beta.py --rabbitmq-root "$(ACK_RABBITMQ_ROOT)" --namespace '$(ACK_BROKER_NAMESPACE)' --output dist/ack-2-matrix.json
 
+.PHONY: bench-ack-qualification
+ACK_TRIALS_PER_CELL ?= 125
+bench-ack-qualification: build-ack-lab ## Measure ACKcident at four active runs on each isolated backend
+	cargo build --locked --release -p ackcident
+	$(PYTHON) scripts/bench_ack_qualification.py --rabbitmq-root "$(ACK_RABBITMQ_ROOT)" --namespace '$(ACK_BROKER_NAMESPACE)' --per-cell "$(ACK_TRIALS_PER_CELL)"
+
 test-ack-control: build-ack-lab ## Exercise ACKcident cancellation and ownership recovery
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ack_control.py --output dist/ack-2-control.json
