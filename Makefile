@@ -154,6 +154,11 @@ test-blackbox-deployment: build-blackbox ## Compare sealed deployment cohorts wi
 test-blackbox-queue: build-blackbox ## Separate backlog trends from retry bursts in sealed samples
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_queue.py
 
+.PHONY: bench-entropy-qualification
+bench-entropy-qualification: ## Measure cold indexing and warm MCP queries on the full Entropy fixture
+	cargo build --locked --release -p entropy
+	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/bench_entropy_qualification.py $(ENTROPY_QUALIFICATION_FLAGS)
+
 .PHONY: test-blackbox-replay
 test-blackbox-replay: build-blackbox ## Replay sealed traces with different workers, chunks, and rule revisions
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_replay.py

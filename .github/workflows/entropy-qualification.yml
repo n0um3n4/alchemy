@@ -1,0 +1,44 @@
+name: Entropy reference workload
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  scale:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the pinned Entropy binary
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --component rustfmt,clippy
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements-dev.txt
+          cargo build --locked --release -p entropy
+      - name: Measure the published fixture under the reference memory limit
+        run: |
+          sudo -n systemd-run --quiet --wait --pipe --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
+            --property=MemoryMax=8G --property=MemorySwapMax=0 --property=PrivateNetwork=yes \
+            /usr/bin/env LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
+            "$GITHUB_WORKSPACE/.venv/bin/python" scripts/bench_entropy_qualification.py \
+            --scratch "$RUNNER_TEMP" --reference-runner
+      - name: Publish the exact synthetic source tree
+        if: always()
+        run: |
+          mkdir -p dist
+          python3 scripts/entropy_scale_fixture.py "$RUNNER_TEMP/entropy-scale-v1"
+          tar -C "$RUNNER_TEMP" -czf dist/entropy-scale-v1.tar.gz entropy-scale-v1
+      - name: Preserve measurements and fixture bytes
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: entropy-reference-workload
+          path: |
+            dist/ent-3-performance.json
+            dist/entropy-scale-v1.tar.gz
+          retention-days: 30

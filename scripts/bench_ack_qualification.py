@@ -7,7 +7,6 @@ import json
 from math import ceil
 import os
 from pathlib import Path
-import platform
 import random
 import secrets
 import shlex
@@ -18,6 +17,7 @@ from time import monotonic
 
 from disposable_postgres import Cluster, disposable_postgres
 from disposable_rabbitmq import disposable_rabbitmq, verify_namespace
+from qualification_runner import runner_configuration
 from test_ack_beta import BOUNDARIES
 from test_ack_limits import active, resident_peak
 from test_ackcident import LAB, MODERN, ROOT, TOOLS, initialize_tools, start_probe, success
@@ -157,25 +157,6 @@ def summarize(report, counts, per_cell):
         and summary["latency_ms"]["p95"] <= 5000 and summary["latency_ms"]["p99"] <= 10000
         and summary["maximum_ms"] <= 30000 and report["active_after_eof"] == 0
         and report.get("remaining_broker_queues", 0) == 0,
-    }
-
-
-def runner_configuration():
-    group = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
-                  if line.startswith("0::")), None)
-    limits = {}
-    if group is not None:
-        directory = Path("/sys/fs/cgroup") / group.lstrip("/")
-        for name in ("memory.max", "memory.swap.max"):
-            field = directory / name
-            if field.exists():
-                value = field.read_text().strip()
-                limits[name] = int(value) if value != "max" else None
-    return {
-        "kernel": platform.release(),
-        "cpu_affinity": sorted(os.sched_getaffinity(0)),
-        "host_memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"),
-        "cgroup_limits_bytes": limits,
     }
 
 
