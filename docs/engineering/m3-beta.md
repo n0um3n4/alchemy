@@ -22,7 +22,7 @@ Synapse's pinned SmolLM2-135M-Instruct Q4_K_M weights have SHA-256 `2e8040ceae78
 |---|---|---|
 | ACKcident | 100 concurrent submissions and four active experiment slots | The worker deadline and explicit cancellation reap the children. EOF drains the remaining leases. |
 | Paradox | 24 requests while an isolated SQLite database holds one active check | The four-second call deadline leaves the verdict table unchanged. A fresh request produces one valid verdict. |
-| Blackbox | 48 requests during a private SQLite lock and at most 16 pending | SQLite lock timeout returns `deadline`. The transport reports JSON-RPC `-32603` when its pending limit is full. Cancellation and EOF leave the original snapshot readable and no report from the interrupted request. |
+| Blackbox | 48 requests during a private SQLite lock and at most 16 pending | SQLite lock timeout returns `deadline`. A full transport returns `busy` with backoff advice. Both outcomes have matching redacted diagnostics. Cancellation and EOF leave the original snapshot readable and no report from the interrupted request. |
 | Entropy | 24 requests while a tracer delays an owned diff read | The four-second call deadline and explicit cancellation leave no new report. A fresh reader publishes normally. |
 | Synapse | 16 durable queued runs and one refused submission | A new worker expires one queued run with a durable deadline event. The reconnected client cancels the other 15 and completes a replacement. |
 

@@ -170,11 +170,17 @@ async def check_blackbox(cwd):
             responses = [await wire.receive() for _ in ids]
             assert {response["id"] for response in responses} == ids
             outcomes = [code(response) for response in responses]
-            assert set(outcomes) == {"deadline", -32603}, outcomes
+            assert set(outcomes) == {"deadline", "busy"}, outcomes
             admitted = outcomes.count("deadline")
             assert 1 <= admitted <= 16
-            assert {(await wire.diagnostic())["code"] for _ in range(admitted)} == {"deadline"}
-            report.update(queued=admitted, rejected=48 - admitted, overload_code=-32603,
+            failures = [response["result"]["structuredContent"] for response in responses]
+            retry = {"deadline": "reconcile", "busy": "backoff"}
+            assert all(failure["retry"] == retry[failure["code"]] for failure in failures)
+            by_correlation = {failure["correlation_id"]: failure for failure in failures}
+            diagnostics = [await wire.diagnostic() for _ in ids]
+            assert len(by_correlation) == len(ids)
+            assert {entry["correlation_id"]: entry for entry in diagnostics} == by_correlation
+            report.update(queued=admitted, rejected=48 - admitted, overload_code="busy",
                           failure_code="deadline", peak_rss_kib=resident_peak(wire.process.pid))
         assert await wire.finish() == (b"", b"")
     assert records(database, "records") == 1
