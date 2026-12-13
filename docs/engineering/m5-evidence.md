@@ -14,6 +14,25 @@ Each evidence bundle identifies its tested source and build. The suite qualifica
 
 M5.1 needs the three Synapse reference trials and workload evidence tied to the frozen suite candidate.
 
+### Workloads on the attested package set
+
+The `b93e969` replays used the executables from the verified candidate manifest. The local reference runs used four logical CPUs, an 8 GiB cgroup with swap disabled and SSD scratch space. The report digests below refer to files under `dist/m5-performance-b93e969/`.
+
+| Workload | Result | Report SHA-256 |
+|---|---|---|
+| ACKcident reference matrix | All 2,000 cases completed with zero effect-count mismatches. OTP measured 1.85 s p95 and 1.91 s p99. RabbitMQ measured 2.16 s p95 and 2.26 s p99. All eight cells ran 125 trials per backend. | `5e04bbf9a7c3244c43826e4bf49f0ee1229c3a20d914ecdcd7bdc8bc15766c17` |
+| Blackbox indexed capacity | Three cold imports took 7.38 to 7.53 seconds. Eight readers verified 12,000 pages at 14.30 ms p95 with 668,508 KiB peak RSS. | `5e2e0b626a85586d6fd5a8502bb2addadb78dc281e1f303926db333157221431` |
+| Blackbox held-out accuracy | All 1,000 cases matched their labels. The four rules resolved 4,370 citations and abstained on all 200 ambiguous inputs. | `656e37fb06ad237c84b6e239bc7ed5ae615ca6c192bb91456de96a85fdfd8081` |
+| Paradox hosted capacity | All three trials passed with 12,600 verified verdicts, including 300 expected inconclusives, plus 300 cancellations. The highest reservation p95 was 44.85 ms, register p95 was 22.62 ms and overlap p99 was 141.07 ms. Peak RSS was 20,220 KiB. [Reference replay](https://github.com/n0um3n4/alchemy/actions/runs/49149686823) | `514a0d4793d916a5d9cb716d7b7eeddb0e0a585a04f86d27d4119c16f9dbe0c6` |
+| Entropy scale | The 30 cold runs measured 4.80 s p95 on the 5,000-file fixture. The 100 warm queries measured 175.35 ms p95. Peak cold RSS was 94,664 KiB. | `3c702b4c4e8607839e1c3a19968eface9bf052777b8b000caafee14c73e94690` |
+| Five-server integration | All 30 RabbitMQ pairs and the OTP control agreed with the expected effect counts, verdicts and findings. The 30 compatibility combinations passed. The manifest binds both reports and the regression fixture to all five executable digests. | `f76d1fbed5094391d3d4293730569dcf17d0d5640b44731004b77a5e4a3b2ed1` |
+
+The local Paradox comparison used four logical CPUs on two physical cores. All verdicts matched, and reservation p95 reached 180.10 ms in the first trial against a 150 ms limit. The failed campaign is archived as `par-3-two-core-lab.json` with SHA-256 `08cdaa70bd1c821aebac5f3987c4094794a7c76fe275495bc818db01c7d8c44c`.
+
+The four recorded Paradox and Entropy fuzz workloads used the same test inputs, fixtures and locked dependencies as `b93e969`. The source comparison and its linked reports live in `fuzz-source-bindings.json` with SHA-256 `8321e7e3816b2511e1ef2183f3223761e19aaf7894e0280fc2c88abf602325d7`. [Paradox source workloads](https://github.com/n0um3n4/alchemy/actions/runs/49074939198) · [Entropy source workloads](https://github.com/n0um3n4/alchemy/actions/runs/49060261050)
+
+### Synapse reference trials
+
 The longer Synapse exercise at `59e74df` measured round trips up to 4.40 ms during warm-up. The client stopped after 15,301 replies when one reply had no tool result. Its measured window contained 12,901 replies, including 11,559 admissions and 1,342 busy responses. The partial report at `dist/syn-3-guest-rehearsals/reference-59e74df-bridge/trial-1/result.json` has SHA-256 `5316e52dcbdb3f3e98a526054e22385d27c715372f732c76974abb70a13c51e7`. A controlled database lock reproduced a generic internal error when all 16 stdio slots were occupied. The repaired transport returns a redacted `busy` result with backoff advice. The focused test verifies that the extra submission leaves no durable run and succeeds when retried after the slots drain, on both MCP versions. [Four-guest replay instructions](../../elixir/synapse/README.md#four-guest-reference-workload)
 
 The `51bf195` reference attempt returned 35,997 replies including warm-up. The measured window recorded 33,541 admissions and 56 busy responses at 42.5 ms p95. A worker stopped and restarted during the trial. The stdio frontend exited at the SDK's 30-minute idle expiry for its unused protocol session, before the final ledger reconciliation. One worker's warm-up round trips reached 2.362 ms. The retained report `dist/syn-3-reference-51bf195/trial-1/result.json` has SHA-256 `5225f879b15a3cc4d95138c36de323ba4c9255a4148679b2a8162f8ece34d7f8`. The `b93e969` transport makes the stdio connection the owner of both protocol sessions. `make test-probe` checks both owner bindings. A 25 ms SDK control expired the unowned session, kept both owned sessions alive and closed them with their owner. The full trials need a pool that meets the network bound.
