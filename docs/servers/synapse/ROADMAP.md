@@ -47,5 +47,6 @@ At M4, enable the registered Blackbox adapter only for the suite integration fix
   - Build both escripts and run `make test-m5-delegation M4_EVIDENCE_DIR=/path/to/integration-evidence`. The disposable test checks the archived trace digests, revocation and the downstream schema guard. It observes zero model dispatches and verifies that a trace-only marker stays out of Synapse messages and results.
 - [ ] **SYN-3.2** As a platform operator, I can verify the scheduler's performance envelope.
   - Produce three independent runs of the RFC workload, including a node loss in each. Publish per-run latency histograms, queue age, retries and memory. All three must pass every threshold.
-- [ ] **SYN-3.3** As a responder, I can recover from a database outage and roll back a deployment.
+- [x] **SYN-3.3** As a responder, I can recover from a database outage and roll back a deployment.
   - Follow the RFC runbook from a clean environment. Record the outage timeline, lease reconciliation, compatibility checks and elapsed rollback time. Reconcile every accepted request key against the durable ledger.
+  - `make test-synapse-outage M4_BETA_ROOT=/path/to/built-beta` stops the disposable PostgreSQL cluster for 60 seconds with one effect committed and one step unfinished. The local qualification run drained the queue in 822 ms, preserved one effect and reconciled all five accepted keys with the frozen beta on both MCP revisions in 4,261 ms. `dist/syn-3-outage.json` records the build digests, lease generation, outage refusal and rollback results.
