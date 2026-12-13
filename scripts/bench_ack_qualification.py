@@ -8,6 +8,7 @@ from math import ceil
 import os
 from pathlib import Path
 import random
+import secrets
 import shlex
 import subprocess
 import sys
@@ -151,28 +152,27 @@ def summarize(report, counts, per_cell):
 
 
 def main(args):
-    with TemporaryDirectory(prefix="alchemy-ack-qualification-") as directory, disposable_postgres() as cluster:
+    reports = {}
+    summaries = {}
+    versions = {}
+    with TemporaryDirectory(prefix="alchemy-ack-qualification-") as directory:
         state = Path(directory)
-        cluster.sql((LAB / "priv/lab.sql").read_text(encoding="utf8"))
-        reports = {"otp": asyncio.run(run_backend(state / "otp", cluster, "otp", args.per_cell))}
-        host_net = Path("/proc/self/ns/net").stat().st_ino
-        result = subprocess.run(
-            [*shlex.split(args.namespace), sys.executable, __file__, "--inner", args.rabbitmq_root.resolve(),
-             cluster.socket, state / "rabbitmq", str(host_net), str(args.per_cell),
-             str(os.getuid()), str(os.getgid())],
-            capture_output=True, check=True, timeout=720,
-        )
-        assert not result.stderr, result.stderr.decode(errors="replace")
-        reports["rabbitmq"] = json.loads(result.stdout)
-        counts = independent_counts(cluster)
-        summaries = {name: summarize(report, counts, args.per_cell) for name, report in reports.items()}
-        version = cluster.sql("SHOW server_version;", read_only=True)
+        for backend in ("otp", "rabbitmq"):
+            with disposable_postgres() as cluster:
+                cluster.sql((LAB / "priv/lab.sql").read_text(encoding="utf8"))
+                if backend == "otp":
+                    report = asyncio.run(run_backend(state / backend, cluster, backend, args.per_cell))
+                else:
+                    report = run_broker(args, cluster, state / backend, reports)
+                reports[backend] = report
+                summaries[backend] = summarize(report, independent_counts(cluster), args.per_cell)
+                versions[backend] = cluster.sql("SHOW server_version;", read_only=True)
     binaries = {}
     for component, path in (("controller", ACK), ("worker", WORKER)):
         with path.open("rb") as executable:
             binaries[component] = file_digest(executable, "sha256").hexdigest()
     observation = {
-        "build_sha256": binaries, "postgresql": version, "concurrency": CONCURRENCY,
+        "build_sha256": binaries, "postgresql": versions, "concurrency": CONCURRENCY,
         "trials_per_cell": args.per_cell, "cpu_affinity": sorted(os.sched_getaffinity(0)),
         "host_memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"),
         "quantile_method": "nearest rank", "warm_cache": "four unmeasured admission probes per backend",
@@ -183,6 +183,25 @@ def main(args):
     path.write_text(json.dumps(observation, indent=2) + "\n", encoding="utf8")
     print(json.dumps(summaries, indent=2))
     assert all(summary["passed"] for summary in summaries.values())
+
+
+def run_broker(args, cluster, state, prior):
+    host_net = Path("/proc/self/ns/net").stat().st_ino
+    result = subprocess.run(
+        [*shlex.split(args.namespace), sys.executable, __file__, "--inner", args.rabbitmq_root.resolve(),
+         cluster.socket, state, str(host_net), str(args.per_cell), str(os.getuid()), str(os.getgid())],
+        capture_output=True, timeout=720,
+    )
+    if result.returncode or result.stderr:
+        path = Path("dist") / f"ack-3-failed-{secrets.token_hex(8)}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        evidence = {
+            "completed_backends": prior, "returncode": result.returncode,
+            "diagnostics": result.stderr.decode(errors="replace")[-8192:],
+        }
+        path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf8")
+        raise AssertionError((path, evidence["diagnostics"]))
+    return json.loads(result.stdout)
 
 
 if __name__ == "__main__":
