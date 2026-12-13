@@ -1,0 +1,41 @@
+name: Blackbox held-out qualification
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  accuracy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ERL_FLAGS: '-no_dot_erlang +fnu +S 2:2 +SDcpu 1 +SDio 1 +A 2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: '27.3.4.21'
+          elixir-version: '1.18.4'
+          version-type: strict
+      - name: Install pinned verifier and build dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements-dev.txt
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+          (cd elixir/blackbox && MIX_ENV=test mix deps.get --check-locked)
+      - name: Score the frozen synthetic corpus with networking disabled
+        run: |
+          make test-blackbox-accuracy \
+            BBX_NETWORK_SANDBOX="sudo -n unshare --net --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 'ERL_FLAGS=-no_dot_erlang +fnu +S 2:2 +SDcpu 1 +SDio 1 +A 2'"
+      - name: Preserve labels and observed decisions
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: blackbox-held-out-accuracy
+          path: |
+            dist/bbx-3-held-out.json
+            dist/bbx-3-accuracy.json
+          retention-days: 30

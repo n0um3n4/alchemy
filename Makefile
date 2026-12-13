@@ -142,6 +142,10 @@ build-blackbox:
 test-blackbox: build-blackbox ## Verify Blackbox with networking isolated
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox.py --output dist/bbx-1-wire.json
 
+.PHONY: test-blackbox-accuracy
+test-blackbox-accuracy: build-blackbox ## Score all four Blackbox rules against held-out synthetic cases
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_accuracy.py $(BBX_ACCURACY_FLAGS)
+
 .PHONY: test-blackbox-deployment
 test-blackbox-deployment: build-blackbox ## Compare sealed deployment cohorts with networking isolated
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_deployment.py

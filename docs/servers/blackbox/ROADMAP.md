@@ -43,6 +43,7 @@ Integrate with ACKcident and the optional Synapse adapter at M4. Complete the fo
   - `make test-m5-delegation` replays the recorded RabbitMQ traces and a generated sequence gap on both MCP revisions. It resolves every cited event and records the direct report, delegated references and observed downstream calls in `dist/m5-delegation.json`.
 - [ ] **BBX-3.2** As a reviewer, I can evaluate the accuracy of each rule.
   - Publish the held-out labels, per-rule confusion matrices, abstention counts and contradictions. Require every RFC accuracy and evidence threshold to pass independently.
+  - `make test-blackbox-accuracy` checks the four rules against the frozen held-out corpus. It publishes the inputs and labels in `dist/bbx-3-held-out.json` and the decisions, evidence-resolution totals and matrices in `dist/bbx-3-accuracy.json`.
 - [ ] **BBX-3.3** As a platform operator, I can plan capacity for large offline investigations.
   - Publish three cold-ingestion trials and the concurrent query benchmark under the RFC resource limits. Include OS memory measurements, disk usage and a rejected oversized input.
 - [ ] **BBX-3.4** As a release engineer, I can replace a bad rule set without losing a case.
