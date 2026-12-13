@@ -203,6 +203,12 @@ async def exercise(executable, cwd, state, version):
         assert edge["from"] == "Inventory.Worker" and edge["to"] == "Inventory.StoreA"
         body = cli(executable, cwd, "report", state, "lab", report)["payload"]
         assert body["changed"] == ["Inventory.StoreA"] and body["affected"] == ["Inventory.Worker"]
+        mapped = await call(wire, meta, 10, "entropy_impact", {"diff_id": "mapped"})
+        assert mapped["suggested_scenarios"] == ["worker_crash_after_commit"]
+        mapped_id = mapped["report_id"]
+        mapped_payload = cli(executable, cwd, "report", state, "lab", mapped_id)["payload"]
+        assert mapped_payload["suggested_scenarios"] == mapped["suggested_scenarios"]
+        assert mapped["coverage"] == "partial"
         original_reports = sorted((state / "lab").glob("report_*.data"))
         frames = (
             {"id": 8, "method": "tools/call", "params": {
@@ -220,7 +226,8 @@ async def exercise(executable, cwd, state, version):
             "module": "Inventory.Worker", "report_id": report,
         }, "unavailable_reference")
         assert await other.finish() == (b"", b"") and other.process.returncode == 0
-    labels = {report: "report_1", missing: "missing_lookup", forbidden: "forbidden_lookup"}
+    labels = {report: "report_1", mapped_id: "report_mapped",
+              missing: "missing_lookup", forbidden: "forbidden_lookup"}
     return {"protocol_version": version, "owner": normalize(wire.events, labels),
             "other": normalize(other.events, labels)}
 
@@ -243,6 +250,10 @@ async def main(executable, strace, output):
         assert json.dumps(first) == json.dumps(reverse)
         (head / "lib/inventory/store_a.ex").unlink()
         cli(executable, cwd, "diff", state, "lab", "edit", "base", "head")
+        cli(executable, cwd, "diff", state, "lab", "mapped", "base", "head", "inventory_scenarios_v1")
+        denied = subprocess.run([executable, "diff", state, "lab", "denied", "base", "head", "unknown"],
+                                cwd=cwd, capture_output=True, timeout=10)
+        assert denied.returncode == 1 and not (state / "lab/diff_denied.data").exists()
         cases = [await exercise(executable, cwd, state, version) for version in (MODERN, LEGACY)]
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)

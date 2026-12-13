@@ -31,7 +31,11 @@ can justify a known path and leaves other paths uncertain.
 Each import is bounded to 512 entries, 2 MiB of source and 64 KiB per file.
 Symlinks, generated dependency directories and build scripts are skipped.
 MCP calls take only opaque IDs in the process's configured workspace.
-There is no scenario map in this prototype.
+The optional `inventory_scenarios_v1` argument to `entropy diff` pins the
+synthetic integration mapping. When a known path reaches an affected
+`Inventory.Worker`, the impact report suggests `worker_crash_after_commit`.
+Unmapped diffs leave the suggestions empty. The client owns test selection
+and approval.
 
 `make test-entropy` uses a disposable network namespace and `strace` to verify
 zero subprocesses and zero network calls when indexing. The [reference

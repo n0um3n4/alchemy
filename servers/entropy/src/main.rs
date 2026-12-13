@@ -78,6 +78,14 @@ struct Diff {
     base: String,
     head: String,
     files: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scenario_map: Option<ScenarioMap>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ScenarioMap {
+    InventoryScenariosV1,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,7 +115,13 @@ fn index(store: &Store, id: &str) -> Result<Value, FailureCode> {
     Ok(json!({"index_id": id, "coverage": snapshot.coverage(), "exclusions": exclusions}))
 }
 
-fn register_diff(store: &Store, id: &str, base: &str, head: &str) -> Result<Value, FailureCode> {
+fn register_diff(
+    store: &Store,
+    id: &str,
+    base: &str,
+    head: &str,
+    scenario_map: Option<ScenarioMap>,
+) -> Result<Value, FailureCode> {
     let before: Snapshot = store.get(Kind::Snapshot, base)?;
     let after: Snapshot = store.get(Kind::Snapshot, head)?;
     let files: BTreeSet<_> = before
@@ -127,6 +141,7 @@ fn register_diff(store: &Store, id: &str, base: &str, head: &str) -> Result<Valu
             base: base.into(),
             head: head.into(),
             files,
+            scenario_map,
         },
     )?;
     Ok(json!({"diff_id": id}))
@@ -148,6 +163,12 @@ fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value
         .collect();
     let mut affected = graph::dependents(&base.edges, &changed);
     affected.extend(graph::dependents(&head.edges, &changed));
+    let suggested_scenarios: &[&str] = match diff.scenario_map {
+        Some(ScenarioMap::InventoryScenariosV1) if affected.contains("Inventory.Worker") => {
+            &["worker_crash_after_commit"]
+        }
+        _ => &[],
+    };
     let unresolved = base.unresolved.len() + head.unresolved.len();
     let coverage = if base.coverage() == "complete" && head.coverage() == "complete" {
         "complete"
@@ -158,7 +179,7 @@ fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value
     let envelope = json!({
         "schema_version": 1, "kind": "impact_report", "artifact_id": report_id, "run_id": report_id,
         "producer": "entropy", "input_ids": [id], "payload": {
-            "changed": changed, "affected": affected, "suggested_scenarios": [],
+            "changed": changed, "affected": affected, "suggested_scenarios": suggested_scenarios,
             "coverage": coverage, "unresolved_edges": unresolved,
         },
     });
@@ -179,7 +200,7 @@ fn impact(store: &Store, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Value
     )?;
     Ok(
         json!({"report_id": report_id, "coverage": coverage, "unresolved_edges": unresolved,
-              "suggested_scenarios": [], "truncated": false}),
+              "suggested_scenarios": suggested_scenarios, "truncated": false}),
     )
 }
 
@@ -277,12 +298,22 @@ async fn run() -> Result<ExitCode, FailureCode> {
             store.put(Kind::History, id, &history)?;
             json!({"history_id": id})
         }
-        (Some("diff"), [id, base, head]) => register_diff(
-            &store,
-            id.to_str().ok_or(FailureCode::InvalidInput)?,
-            base.to_str().ok_or(FailureCode::InvalidInput)?,
-            head.to_str().ok_or(FailureCode::InvalidInput)?,
-        )?,
+        (Some("diff"), [id, base, head, mapping @ ..]) => {
+            let scenario_map = match mapping {
+                [] => None,
+                [policy] if policy == "inventory_scenarios_v1" => {
+                    Some(ScenarioMap::InventoryScenariosV1)
+                }
+                _ => return Err(FailureCode::InvalidInput),
+            };
+            register_diff(
+                &store,
+                id.to_str().ok_or(FailureCode::InvalidInput)?,
+                base.to_str().ok_or(FailureCode::InvalidInput)?,
+                head.to_str().ok_or(FailureCode::InvalidInput)?,
+                scenario_map,
+            )?
+        }
         (Some("inspect" | "cycles"), [id]) => {
             let mut snapshot: Snapshot = store.get(
                 Kind::Snapshot,
