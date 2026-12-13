@@ -177,6 +177,22 @@ test-blackbox-rollback: build-blackbox ## Detect a false finding and restore the
 test-blackbox-recovery: build-blackbox ## Verify interrupted trace imports and immutable retry behavior
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_recovery.py
 
+.PHONY: test-entropy-soak fuzz-entropy
+test-entropy-soak: ## Exercise four Entropy requests and one large traversal cancellation
+	cargo build --locked --release -p entropy
+	cargo test --locked --release -p entropy --no-run
+	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy_soak.py $(ENTROPY_SOAK_FLAGS)
+
+ENTROPY_FUZZ_SECONDS ?= 3600
+fuzz-entropy: ## Exercise both Entropy input boundaries for measured process CPU time
+	cargo test --locked --release -p entropy --no-run
+	mkdir -p dist
+	@for phase in source_parsers registered_diffs; do \
+		ALCHEMY_ENTROPY_FUZZ_SECONDS=$(ENTROPY_FUZZ_SECONDS) \
+		ALCHEMY_ENTROPY_FUZZ_OUTPUT="$(CURDIR)/dist/ent-3-$$phase.json" \
+		cargo test --locked --offline --release -p entropy "fuzz_workload::$$phase" -- --ignored --exact --nocapture || exit $$?; \
+	done
+
 test-entropy: ## Verify source extraction, graph witnesses and the Entropy stdio server
 	cargo test --locked --release -p entropy
 	cargo build --locked --release -p entropy

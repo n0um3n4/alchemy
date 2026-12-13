@@ -16,6 +16,9 @@ mod parser;
 mod snapshot;
 mod store;
 
+#[cfg(test)]
+mod fuzz_workload;
+
 use snapshot::{GraphView, Snapshot, Source};
 use store::{Kind, Store};
 
