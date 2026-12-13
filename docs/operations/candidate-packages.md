@@ -22,4 +22,6 @@ python3 scripts/package_candidates.py verify candidates
 
 The manifest pins archive digests, member digests, the source commit and compatible MCP and artifact revisions. The inventory records the locked Rust and Hex dependencies resolved for the package build. Each package lists its host prerequisites. Keep the process state outside the unpacked archive so removal preserves evidence.
 
+The `candidate-advisories` artifact contains the OSV results for the dependency versions in those archives. Run `python3 scripts/check_candidate_advisories.py candidates` to repeat the scan. It sends public package identifiers and versions to OSV and records the manifest digest, query time and returned advisories. [OSV batch API](https://google.github.io/osv.dev/post-v1-querybatch/)
+
 Local builds use the pinned toolchains and locked dependencies. Run `make package-candidates` with a fresh output directory and `make test-candidate-packages` to verify and exercise those exact archives. The hosted attestation conveys build provenance. Review and release approval are recorded independently under the [production criteria](production.md). [Artifact attestation verification](https://cli.github.com/manual/gh_attestation_verify)
