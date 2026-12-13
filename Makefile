@@ -186,6 +186,10 @@ bench-entropy-qualification: ## Measure cold indexing and warm MCP queries on th
 test-blackbox-replay: build-blackbox ## Replay sealed traces with different workers, chunks, and rule revisions
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_replay.py
 
+.PHONY: bench-blackbox-capacity
+bench-blackbox-capacity: build-blackbox ## Measure large offline index ingestion and concurrent pagination
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/bench_blackbox_capacity.py $(BBX_CAPACITY_FLAGS)
+
 .PHONY: test-blackbox-rollback
 test-blackbox-rollback: build-blackbox ## Detect a false finding and restore the prior sealed Blackbox case
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_blackbox_rollback.py --beta-root "$(M4_BETA_ROOT)"
