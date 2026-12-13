@@ -1,0 +1,42 @@
+name: Entropy parser rollback
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ENTROPY_REFERENCE: 3e35f8acf2dfa5e8a4cef6d8dc26dbc67dd7bb5d3c18605720f932643e1ac23c
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the reference extractor and candidate
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --component rustfmt,clippy
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements-dev.txt
+          reference_dir="$RUNNER_TEMP/entropy-reference"
+          git fetch --depth=1 origin "$ENTROPY_REFERENCE"
+          git worktree add --detach "$reference_dir" "$ENTROPY_REFERENCE"
+          cargo build --manifest-path "$reference_dir/Cargo.toml" --locked --release -p entropy
+          cargo build --locked --release -p entropy
+      - name: Compare golden results and restore the pinned source report
+        run: |
+          sudo -n systemd-run --quiet --wait --pipe --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
+            --property=MemoryMax=8G --property=MemorySwapMax=0 --property=PrivateNetwork=yes \
+            /usr/bin/env PATH="$PATH" LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
+            "$GITHUB_WORKSPACE/.venv/bin/python" scripts/test_entropy_rollback.py \
+            --scratch "$RUNNER_TEMP" --baseline-root "$RUNNER_TEMP/entropy-reference"
+      - name: Preserve the shadow comparison and recovery timeline
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: entropy-parser-rollback
+          path: dist/ent-3-rollback.json
+          retention-days: 30

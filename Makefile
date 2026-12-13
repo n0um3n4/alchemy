@@ -214,6 +214,11 @@ fuzz-entropy: ## Exercise both Entropy input boundaries for measured process CPU
 		cargo test --locked --offline --release -p entropy "fuzz_workload::$$phase" -- --ignored --exact --nocapture || exit $$?; \
 	done
 
+.PHONY: test-entropy-rollback
+test-entropy-rollback: ## Rebuild and verify a sealed Entropy report after withdrawing a parser canary
+	cargo build --locked --release -p entropy
+	$(ENT_NETWORK_SANDBOX) $(PYTHON) scripts/test_entropy_rollback.py --baseline-root "$(ENTROPY_BASELINE_ROOT)"
+
 test-entropy: ## Verify source extraction, graph witnesses and the Entropy stdio server
 	cargo test --locked --release -p entropy
 	cargo build --locked --release -p entropy
