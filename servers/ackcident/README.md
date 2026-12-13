@@ -62,3 +62,18 @@ run journal and artifacts. [Broker setup and cleanup](../../docs/servers/ackcide
 `make bench-ack-qualification ACK_RABBITMQ_ROOT=/absolute/path/to/rabbitmq_server-4.3.6` uses the optimized controller, the disposable PostgreSQL lab and an isolated RabbitMQ process. The benchmark admits waves of four jobs and runs 125 cases in each of eight cells per backend. It checks independent effects and acknowledgements, retains failures and reports warm p50, p95 and p99 separately from discovery and warmup. The results go to `dist/ack-3-workload.json`.
 
 Use `ACK_TRIALS_PER_CELL=2` for a rehearsal. The [reference workflow](../../.github/workflows/ack-qualification.yml) runs the full workload on a fresh four-vCPU Linux runner with local SSD storage. Its cgroup caps the lab at 8 GiB and disables swap. The report records the effective configuration, exact source, both executable digests and cold startup times. [Acceptance criteria](../../docs/servers/ackcident/ROADMAP.md)
+
+## Candidate withdrawal
+
+Use the candidate packaging workflow to obtain the two attested manifests and verify both before installing. Dispatch the ACKcident reference workflow with the candidate packaging run ID to exercise 50 cases in the first isolated pool. Download its `ack-candidate-canary` artifact. In a second isolated pool, use the same candidate archive, the previous verified package and the first-pool report.
+
+```sh
+python3 scripts/test_ack_rollback.py rollback --pool second-pool \
+  --candidate-packages candidates --previous-packages previous \
+  --first-pool-report first-pool/ack-3-canary.json \
+  --rabbitmq-root "$rabbitmq" \
+  --namespace 'unshare --user --map-root-user --net --pid --fork --mount-proc --kill-child' \
+  --output dist/ack-3-rollback.json
+```
+
+The drill withdraws the controller after a committed effect and before evidence publication. It restarts with the verified prior controller and worker on the same journal, reconciles the interrupted run, checks the stored histories and traces, and reopens one slot. It then runs all eight scenario and worker combinations on each backend. Existing evidence stays in the workspace through the transition. Record the independent review against the exact candidate and report digests. [Package verification](../../docs/operations/candidate-packages.md) · [Recovery procedure](../../docs/servers/ackcident/ROADMAP.md#promotion-and-recovery)

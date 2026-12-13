@@ -6,8 +6,14 @@ on:
         description: Run the two-hour controller restart workload
         type: boolean
         default: false
+      candidate_run:
+        description: Candidate packaging run for the first-pool canary
+        type: string
+        default: ''
 
 permissions:
+  actions: read
+  attestations: read
   contents: read
 
 jobs:
@@ -42,7 +48,7 @@ jobs:
           printf '%s  %s\n' aa0ff5de9ff0136dc42eba21dc3a973cc3b286437cdba0f45556e890509c1614 "$broker_archive" | sha256sum --check
           tar -xf "$broker_archive" -C "$RUNNER_TEMP"
       - name: Run four slots under the reference memory limit
-        if: ${{ !inputs.soak }}
+        if: ${{ !inputs.soak && inputs.candidate_run == '' }}
         run: |
           sudo -n systemd-run --quiet --wait --pipe --collect \
             --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
@@ -53,17 +59,40 @@ jobs:
             --rabbitmq-root "$RUNNER_TEMP/rabbitmq_server-4.3.6" \
             --namespace "sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 'ERL_FLAGS=-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'"
       - name: Soak both backends across controller restarts
-        if: inputs.soak
+        if: inputs.soak && inputs.candidate_run == ''
         env:
           ERL_FLAGS: '-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           python3 scripts/test_ack_soak.py --rabbitmq-root "$RUNNER_TEMP/rabbitmq_server-4.3.6" \
             --namespace "sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 'ERL_FLAGS=-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'"
+      - name: Fetch and verify the exact canary package
+        if: inputs.candidate_run != ''
+        env:
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$CANDIDATE_RUN" =~ ^[0-9]+$ ]]
+          candidate_dir="$RUNNER_TEMP/ack-candidate"
+          gh run download "$CANDIDATE_RUN" -R "$GITHUB_REPOSITORY" -n candidate-packages -D "$candidate_dir"
+          source=$(jq -er '.source_commit | select(test("^[a-f0-9]{64}$"))' "$candidate_dir/candidate-manifest.json")
+          gh attestation verify "$candidate_dir/candidate-manifest.json" -R "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/candidate-packages.yml" \
+            --source-ref refs/heads/main --source-digest "$source" --deny-self-hosted-runners
+      - name: Exercise 50 cases in the first isolated pool
+        if: inputs.candidate_run != ''
+        env:
+          ERL_FLAGS: '-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 scripts/test_ack_rollback.py canary --pool github-hosted \
+            --candidate-packages "$RUNNER_TEMP/ack-candidate" \
+            --rabbitmq-root "$RUNNER_TEMP/rabbitmq_server-4.3.6" \
+            --namespace "sudo -n unshare --net --pid --fork --mount-proc --kill-child -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 'ERL_FLAGS=-no_dot_erlang +fnu +S 4:4 +SDcpu 2 +SDio 2 +A 4'"
       - name: Archive timings and failures
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ inputs.soak && 'ack-restart-soak' || 'ack-reference-workload' }}
+          name: ${{ inputs.candidate_run != '' && 'ack-candidate-canary' || inputs.soak && 'ack-restart-soak' || 'ack-reference-workload' }}
           path: dist/ack-3-*.json
           retention-days: 30
