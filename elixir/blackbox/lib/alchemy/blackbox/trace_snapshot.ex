@@ -18,7 +18,7 @@ defmodule Alchemy.Blackbox.TraceSnapshot do
       ) do
     with {:ok, id, snapshot} <- seal(path, revision, workers, chunk, progress),
          :ok <- progress.(:publishing),
-         :ok <- publish(store, id, snapshot),
+         :ok <- Store.put_once(store, id, "trace", snapshot),
          :ok <- progress.(:published) do
       {:ok, %{"source_id" => id}}
     end
@@ -53,16 +53,6 @@ defmodule Alchemy.Blackbox.TraceSnapshot do
   end
 
   defp seal(_, _, _, _, _), do: {:error, :invalid_input}
-
-  defp publish(store, id, snapshot) do
-    case Store.put(store, id, "trace", snapshot) do
-      {:error, :conflict} ->
-        if Store.get(store, id, "trace") == {:ok, snapshot}, do: :ok, else: {:error, :conflict}
-
-      result ->
-        result
-    end
-  end
 
   def manifest(%{"manifest" => manifest}), do: manifest
 

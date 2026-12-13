@@ -30,7 +30,7 @@ defmodule Alchemy.Blackbox.Server do
   defp dispatch(store, "blackbox_investigate", %{"source_id" => source} = args)
        when map_size(args) == 1 do
     with {:ok, observation} <- Store.get(store, source, "trace"),
-         id = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower),
+         id = report_id(store.workspace, source),
          envelope = %{
            "schema_version" => 1,
            "kind" => "incident_report",
@@ -40,7 +40,7 @@ defmodule Alchemy.Blackbox.Server do
            "input_ids" => [source],
            "payload" => observation["report"]
          },
-         :ok <- Store.put(store, id, "report", envelope, source) do
+         :ok <- Store.put_once(store, id, "report", envelope, source) do
       {:ok,
        %{
          "report_id" => id,
@@ -113,6 +113,11 @@ defmodule Alchemy.Blackbox.Server do
   end
 
   defp dispatch(_, _, _), do: {:error, :invalid_input}
+
+  defp report_id(workspace, source) do
+    :crypto.hash(:sha256, "blackbox-report-v1/#{workspace}/#{source}")
+    |> Base.encode16(case: :lower)
+  end
 
   defp comparison(store, id) do
     with {:ok, %{"input_ids" => [source], "payload" => %{"findings" => findings}}} <-

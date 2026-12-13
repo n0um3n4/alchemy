@@ -43,6 +43,16 @@ defmodule Alchemy.Blackbox.Store do
     end
   end
 
+  def put_once(store, id, kind, value, source \\ nil) do
+    case put(store, id, kind, value, source) do
+      {:error, :conflict} ->
+        if get(store, id, kind) == {:ok, value}, do: :ok, else: {:error, :conflict}
+
+      result ->
+        result
+    end
+  end
+
   def get(store, id, kind) do
     with true <- Artifact.valid_id?(id),
          {:ok, [%{"body" => hex, "digest" => digest}]} <-
