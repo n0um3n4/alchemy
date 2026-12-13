@@ -25,26 +25,43 @@ defmodule Alchemy.Synapse.Worker do
   def run(run, %{conn: conn, tasks: tasks} = context, publish) do
     with {:ok, [_, first, second, _]} <- Profile.plan(run.profile, run.revision),
          {:ok, input} <- Profile.input(run.input),
-         :ok <- prepare(conn, run),
+         :ok <- prepare(context, run, input),
          :ok <-
            children(tasks, [first, second], fn role, step ->
              child(context, run, step, role, input)
            end),
-         :ok <- Ledger.start_step(conn, run, 3) do
+         :ok <- start_stage(context, run, 3, :join, input) do
       publish.(conn, run)
     end
   end
 
-  defp prepare(conn, run) do
+  defp prepare(%{conn: conn} = context, run, input) do
     case Ledger.step_state(conn, run, 0) do
       {:ok, "succeeded"} ->
         :ok
 
       {:ok, "ready"} ->
-        with :ok <- Ledger.start_step(conn, run, 0), do: Ledger.expand(conn, run)
+        with :ok <- start_stage(context, run, 0, :planner, input), do: Ledger.expand(conn, run)
 
       _ ->
         {:error, :inactive}
+    end
+  end
+
+  defp start_stage(%{conn: conn, tasks: tasks} = context, run, step, role, input) do
+    if Profile.scheduler_fixture?(run.profile) do
+      name = Atom.to_string(role)
+
+      children(tasks, [%{role: role}], fn role, _index ->
+        with {:ok, digest} <- reserve(context, run, step, role),
+             :ok <- Ledger.start_step(conn, run, step, digest),
+             {:ok, %{role: ^name, value: value}} when is_integer(value) <-
+               context.model.(digest, role, input) do
+          :ok
+        end
+      end)
+    else
+      Ledger.start_step(conn, run, step)
     end
   end
 

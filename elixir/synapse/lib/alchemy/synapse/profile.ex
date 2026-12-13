@@ -5,6 +5,16 @@ defmodule Alchemy.Synapse.Profile do
 
   @name "inventory_summary"
   @local "inventory_local_count"
+  @scheduler_fixture "inventory_scheduler_fixture"
+  @scheduler_input "inventory_scheduler_sample"
+  @fixture_start ~s({"expected":1,"observed":2,"padding":")
+  @fixture_end ~s("})
+  @fixture_payload @fixture_start <>
+                     :binary.copy(
+                       "x",
+                       2_048 - byte_size(@fixture_start) - byte_size(@fixture_end)
+                     ) <>
+                     @fixture_end
   @effect_profiles %{
     "inventory_deduplicated" => :deduplicated,
     "inventory_unprotected" => :unprotected
@@ -25,13 +35,21 @@ defmodule Alchemy.Synapse.Profile do
   def versions(effects, nil), do: versions(effects)
   def versions(effects, _local), do: Map.put(versions(effects), @local, @revision)
 
+  def scheduler_fixture, do: {%{@scheduler_fixture => @revision}, @scheduler_input}
+  def scheduler_fixture?(@scheduler_fixture), do: true
+  def scheduler_fixture?(_), do: false
+
   def model_requirement(@local, :count), do: %{role: :local_count, context: 256}
   def model_requirement(_, role), do: %{role: role, context: 64}
 
   def effect_policy(name), do: Map.get(@effect_profiles, name, :read_only)
 
+  def inventory_input?(@scheduler_input), do: false
+  def inventory_input?(id), do: match?({:ok, _}, input(id))
+
   def input("inventory_baseline"), do: {:ok, %{expected: 1, observed: 2}}
   def input("inventory_corrected"), do: {:ok, %{expected: 1, observed: 1}}
+  def input(@scheduler_input), do: {:ok, %{payload: @fixture_payload}}
   def input(_), do: {:error, :unavailable_reference}
 
   def model do
@@ -80,6 +98,26 @@ defmodule Alchemy.Synapse.Profile do
 
   def worker_budget(local, _slots), do: budget(local)
 
+  def scheduler_budget(slots) do
+    base = worker_budget(nil, slots)
+    %{base | models: [%{model() | roles: @roles}]}
+  end
+
+  def scheduler_model(@digest, role, %{payload: payload})
+      when role in @roles and byte_size(payload) == 2_048 do
+    Process.sleep(100)
+
+    with {:ok, %{"expected" => expected, "observed" => observed}} <- JSON.decode(payload) do
+      case role do
+        :planner -> {:ok, %{role: "planner", value: 2}}
+        :join -> {:ok, %{role: "join", value: observed - expected}}
+        role -> infer(@digest, role, %{expected: expected, observed: observed})
+      end
+    end
+  end
+
+  def scheduler_model(_, _, _), do: {:error, :unregistered_model}
+
   def infer(@digest, :count, input), do: {:ok, %{role: "count", value: input.observed}}
 
   def infer(@digest, :discrepancy, input),
@@ -88,7 +126,7 @@ defmodule Alchemy.Synapse.Profile do
   def infer(_, _, _), do: {:error, :unregistered_model}
 
   def plan(name, @revision)
-      when name in [@name, @local] or is_map_key(@effect_profiles, name) do
+      when name in [@name, @local, @scheduler_fixture] or is_map_key(@effect_profiles, name) do
     nodes = [
       %{role: :planner, needs: [], tool: nil},
       %{role: :count, needs: [0], tool: nil},

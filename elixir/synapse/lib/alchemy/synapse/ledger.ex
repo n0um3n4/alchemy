@@ -217,7 +217,7 @@ defmodule Alchemy.Synapse.Ledger do
   end
 
   def budget_wait(conn, %{id: id} = claim, step, reason)
-      when step in [1, 2] and reason in [:slots, :memory_or_model] do
+      when step in 0..3 and reason in [:slots, :memory_or_model] do
     reason = Atom.to_string(reason)
 
     active(conn, claim, fn tx ->

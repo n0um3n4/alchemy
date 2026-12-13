@@ -10,7 +10,7 @@ defmodule Alchemy.Synapse.Runtime do
   def start_link(options), do: GenServer.start_link(__MODULE__, options)
 
   def start_workers(options, slots) when slots in 1..8 do
-    options = Map.put(options, :owner, Ledger.worker_id())
+    options = Map.put_new_lazy(options, :owner, &Ledger.worker_id/0)
 
     children =
       for slot <- 1..slots do

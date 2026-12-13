@@ -83,9 +83,12 @@ defmodule Alchemy.Synapse.Cli do
   defp run_workers(socket, scope, inputs, slots) do
     with {:ok, ctx} <- context(socket, scope, inputs),
          {:ok, options} <- worker_options(ctx, slots),
+         options <- Map.put(options, :owner, Ledger.worker_id()),
          {:ok, workers} <- Runtime.start_workers(options, slots) do
       control = Port.open({:fd, 0, 1}, [:binary, :eof])
-      IO.puts(~s({"worker":"ready"}))
+      state = %{"worker" => "ready"}
+      state = if ctx.scheduler_fixture, do: Map.put(state, "owner", options.owner), else: state
+      IO.puts(JSON.encode!(state))
 
       try do
         receive do
@@ -100,10 +103,20 @@ defmodule Alchemy.Synapse.Cli do
 
   defp worker_options(ctx, slots) do
     with {:ok, tasks} <- Task.Supervisor.start_link(max_children: 4 * slots + 1),
-         {:ok, budget} <- Budget.start_link(Profile.worker_budget(ctx.local_model, slots)),
-         {:ok, local} <- LocalModel.start(ctx.local_model) do
-      model = fn digest, role, input -> LocalModel.infer(local, digest, role, input) end
+         {:ok, limits, model} <- model_options(ctx, slots),
+         {:ok, budget} <- Budget.start_link(limits) do
       {:ok, Map.merge(ctx, %{tasks: tasks, budget: budget, model: model})}
+    end
+  end
+
+  defp model_options(ctx, slots) do
+    if ctx.scheduler_fixture do
+      {:ok, Profile.scheduler_budget(slots), &Profile.scheduler_model/3}
+    else
+      with {:ok, local} <- LocalModel.start(ctx.local_model) do
+        model = fn digest, role, input -> LocalModel.infer(local, digest, role, input) end
+        {:ok, Profile.worker_budget(ctx.local_model, slots), model}
+      end
     end
   end
 
@@ -128,6 +141,7 @@ defmodule Alchemy.Synapse.Cli do
          inputs: Enum.uniq(inputs),
          authorize: authorize,
          profiles: settings.profiles,
+         scheduler_fixture: Enum.any?(Map.keys(settings.profiles), &Profile.scheduler_fixture?/1),
          local_model: settings.local_model,
          destination: settings.destination,
          blackbox: settings.blackbox
@@ -140,6 +154,12 @@ defmodule Alchemy.Synapse.Cli do
   end
 
   defp capabilities(["--effects" | rest], _scope), do: {:ok, inventory(true, nil), rest}
+
+  defp capabilities(["--scheduler-fixture" | rest], _scope) do
+    {profiles, input} = Profile.scheduler_fixture()
+    settings = %{inventory(false, nil) | profiles: profiles, valid_input: &(&1 == input)}
+    {:ok, settings, rest}
+  end
 
   defp capabilities(["--local-model", script, executable, model | rest], _scope) do
     with {:ok, config} <- LocalModel.configure(script, executable, model),
@@ -169,7 +189,7 @@ defmodule Alchemy.Synapse.Cli do
       local_model: local,
       destination: if(effects, do: &Effects.deliver/3),
       blackbox: nil,
-      valid_input: &match?({:ok, _}, Profile.input(&1)),
+      valid_input: &Profile.inventory_input?/1,
       granted: fn _ -> true end
     }
   end
