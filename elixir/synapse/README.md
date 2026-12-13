@@ -58,6 +58,17 @@ Use `make test-synapse-capacity` on Linux with at least six available CPUs to re
 
 For an existing lab, drain the older processes and apply `priv/leases.sql` as the database owner before starting the beta. Fresh lab installs include the columns in `priv/submissions.sql`. Preserve the database when rolling back, stop the beta workers, and drain their leases before restarting the earlier compatible executable.
 
+## Four-guest reference workload
+
+Use a dedicated Linux x86-64 host with 12 available logical CPUs, at least 22 GiB available for the lab, and an SSD for the temporary PostgreSQL image. It needs unprivileged namespaces, access to KVM and `/dev/net/tun`, a user systemd manager, and a matching running kernel and modules. Install QEMU, BusyBox, `cpio`, `iproute2`, `ping`, `socat`, OpenSSL, `e2fsprogs`, the pinned OTP and PostgreSQL 18 tools. Verify the candidate manifest attestation and package archives before using them. [Package verification](../../docs/operations/candidate-packages.md)
+
+```sh
+python3 scripts/synapse_reference/run.py /path/to/verified-candidates \
+  --output dist/syn-3-reference --database-scratch /path/on/local-ssd
+```
+
+The runner starts three worker guests and a PostgreSQL guest on a private bridge, with temporary TLS identities for the worker and observer roles. It warms each fresh lab for two minutes, then sends 20 synthetic submissions per second for 30 minutes and stops one worker for one minute. Each trial directory records the executable and schema digests, submissions, recovered claims, latency histograms, queue age, retry counts, peak resident memory and round-trip samples. Use `--rehearsal` for one short trial to validate setup. The full reference requires three passing trials, including the 2 ms network limit. [Capacity criteria](../../docs/servers/synapse/RFC.md#capacity-and-release-rehearsal)
+
 ## Synthetic destination timeouts
 
 To enable the lab effect profiles, place `--effects` before the input IDs on the frontend and its eligible workers. `inventory_deduplicated` uses a stable key for the count step and retries ambiguous timeouts at most twice. `inventory_unprotected` records the attempt before sending it and reports `needs_review` when its outcome is ambiguous. Read-only workers claim only profiles registered in their own configuration. The lab destination records its effect in a separate PostgreSQL transaction.
