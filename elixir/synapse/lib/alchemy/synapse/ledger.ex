@@ -4,7 +4,7 @@ defmodule Alchemy.Synapse.Ledger do
   alias Alchemy.{AgentRun, Artifact}
 
   @live ~w(queued running)
-  @diagnostic_events ~w(admitted claimed lease_reclaimed budget_wait retry_scheduled dispatched completed succeeded failed cancelled needs_review deadline)
+  @diagnostic_events ~w(admitted claimed lease_reclaimed budget_wait retry_scheduled dispatched completed succeeded failed cancelled needs_review unavailable_reference unsupported_schema deadline)
   @event_limit 128
   @timeout 3_000
   @claim """
@@ -304,27 +304,44 @@ defmodule Alchemy.Synapse.Ledger do
            {:ok, %{"role" => "discrepancy", "value" => delta}} when is_integer(delta) <-
              JSON.decode(second) do
         result = [%{role: "count", value: count}, %{role: "discrepancy", value: delta}]
-        {artifact_id, artifact} = artifact(id, input)
-
-        with :ok <- AgentRun.validate_envelope(JSON.encode!(artifact)),
-             :ok <- finish_step(tx, id, 3, nil) do
-          statement = """
-          UPDATE synapse_runs SET state = 'succeeded', artifact_id = $2, result = $3,
-            lease_owner = NULL, lease_expires_at = NULL WHERE run_id = $1
-          """
-
-          rows(tx, statement, [
-            id,
-            artifact_id,
-            JSON.encode!(%{artifact: artifact, result: result})
-          ])
-
-          event(tx, id, "succeeded")
-        end
+        publish_result(tx, id, input, 3, "output_#{id}", result)
       else
         _ -> {:error, :invalid_output}
       end
     end)
+  end
+
+  def publish_investigation(
+        conn,
+        %{id: id, input: input} = claim,
+        %{"report_id" => report} = result
+      ) do
+    active(conn, claim, &publish_result(&1, id, input, 0, report, result))
+  end
+
+  defp publish_result(tx, id, input, step, output, result) do
+    artifact_id = "result_#{id}"
+
+    artifact = %{
+      "schema_version" => 1,
+      "kind" => "agent_run",
+      "producer" => "synapse",
+      "artifact_id" => artifact_id,
+      "run_id" => id,
+      "input_ids" => [input, output],
+      "payload" => %{"state" => "succeeded", "output_id" => output}
+    }
+
+    with :ok <- AgentRun.validate_envelope(JSON.encode!(artifact)),
+         :ok <- finish_step(tx, id, step, nil) do
+      statement = """
+      UPDATE synapse_runs SET state = 'succeeded', artifact_id = $2, result = $3,
+        lease_owner = NULL, lease_expires_at = NULL WHERE run_id = $1
+      """
+
+      rows(tx, statement, [id, artifact_id, JSON.encode!(%{artifact: artifact, result: result})])
+      event(tx, id, "succeeded")
+    end
   end
 
   def status(conn, scope, run_id, cursor, authorize) do
@@ -408,8 +425,14 @@ defmodule Alchemy.Synapse.Ledger do
     end)
   end
 
-  def failed(conn, %{id: id} = claim) do
-    active(conn, claim, &terminal(&1, id, decision(&1, id, "failed")))
+  def failed(conn, %{id: id} = claim, reason \\ nil) do
+    active(conn, claim, fn tx ->
+      if reason in [:unavailable_reference, :unsupported_schema, :deadline] do
+        event(tx, id, Atom.to_string(reason))
+      end
+
+      terminal(tx, id, decision(tx, id, "failed"))
+    end)
   end
 
   def expire(conn, {workspace, actor}) do
@@ -557,21 +580,5 @@ defmodule Alchemy.Synapse.Ledger do
     ])
 
     :ok
-  end
-
-  defp artifact(id, input) do
-    artifact_id = "result_#{id}"
-    output = "output_#{id}"
-
-    {artifact_id,
-     %{
-       "schema_version" => 1,
-       "kind" => "agent_run",
-       "producer" => "synapse",
-       "artifact_id" => artifact_id,
-       "run_id" => id,
-       "input_ids" => [input, output],
-       "payload" => %{"state" => "succeeded", "output_id" => output}
-     }}
   end
 end

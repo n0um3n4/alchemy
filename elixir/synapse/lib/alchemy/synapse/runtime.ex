@@ -75,12 +75,18 @@ defmodule Alchemy.Synapse.Runtime do
     do: {:noreply, finished(state, run, :interrupted)}
 
   defp dispatch(%{active: nil, closed: false} = state) do
+    inputs =
+      case Map.fetch(state, :authorize) do
+        {:ok, authorize} -> Enum.filter(state.inputs, &authorize.(state.scope, &1))
+        :error -> state.inputs
+      end
+
     with :ok <- Ledger.expire(state.conn, state.scope),
          {:ok, run} <-
            Ledger.claim(
              state.conn,
              state.scope,
-             state.inputs,
+             inputs,
              state.owner,
              Map.keys(Map.get(state, :profiles, Profile.versions()))
            ) do
@@ -94,7 +100,12 @@ defmodule Alchemy.Synapse.Runtime do
   defp dispatch(state), do: state
 
   defp finished(state, run, result) do
-    if result != :ok, do: Ledger.failed(state.conn, run)
+    case result do
+      :ok -> :ok
+      {:error, reason} -> Ledger.failed(state.conn, run, reason)
+      _ -> Ledger.failed(state.conn, run)
+    end
+
     dispatch(%{state | active: nil})
   end
 end

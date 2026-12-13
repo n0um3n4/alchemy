@@ -3,7 +3,17 @@ defmodule Alchemy.Synapse.Cli do
   require Logger
 
   alias Alchemy.Artifact
-  alias Alchemy.Synapse.{Budget, Effects, Ledger, LocalModel, Profile, Runtime, Server}
+
+  alias Alchemy.Synapse.{
+    BlackboxAdapter,
+    Budget,
+    Effects,
+    Ledger,
+    LocalModel,
+    Profile,
+    Runtime,
+    Server
+  }
 
   def main(args) do
     Logger.configure(level: :none)
@@ -82,18 +92,18 @@ defmodule Alchemy.Synapse.Cli do
   end
 
   defp context(socket, {workspace, actor} = scope, inputs) do
-    with {:ok, effects, local, inputs} <- capabilities(inputs),
-         true <- Artifact.valid_id?(workspace) and Artifact.valid_id?(actor),
+    with true <- Artifact.valid_id?(workspace) and Artifact.valid_id?(actor),
          true <- Path.type(socket) == :absolute and File.dir?(socket),
-         true <-
-           inputs != [] and length(inputs) <= 2 and
-             Enum.all?(inputs, &match?({:ok, _}, Profile.input(&1))),
+         {:ok, settings, inputs} <- capabilities(inputs, scope),
+         true <- inputs != [] and length(inputs) <= 2 and Enum.all?(inputs, settings.valid_input),
          {:ok, conn} <- Ledger.connect(socket),
          {:ok, _} <-
            Postgrex.query(conn, "SELECT lease_generation FROM synapse_runs LIMIT 0", [],
              timeout: 4_000
            ) do
-      authorize = fn request_scope, input -> request_scope == scope and input in inputs end
+      authorize = fn request_scope, input ->
+        request_scope == scope and input in inputs and settings.granted.(input)
+      end
 
       {:ok,
        %{
@@ -101,23 +111,50 @@ defmodule Alchemy.Synapse.Cli do
          scope: scope,
          inputs: Enum.uniq(inputs),
          authorize: authorize,
-         profiles: Profile.versions(effects, local),
-         local_model: local,
-         destination: if(effects, do: &Effects.deliver/3)
+         profiles: settings.profiles,
+         local_model: settings.local_model,
+         destination: settings.destination,
+         blackbox: settings.blackbox
        }}
     else
       false -> {:error, :invalid_input}
-      {:error, :unavailable_model} = error -> error
+      {:error, code} = error when code in [:unavailable_model, :invalid_input] -> error
       {:error, _} -> {:error, :storage_unavailable}
     end
   end
 
-  defp capabilities(["--effects" | rest]), do: {:ok, true, nil, rest}
+  defp capabilities(["--effects" | rest], _scope), do: {:ok, inventory(true, nil), rest}
 
-  defp capabilities(["--local-model", script, executable, model | rest]) do
+  defp capabilities(["--local-model", script, executable, model | rest], _scope) do
     with {:ok, config} <- LocalModel.configure(script, executable, model),
-         do: {:ok, false, config, rest}
+         do: {:ok, inventory(false, config), rest}
   end
 
-  defp capabilities(inputs), do: {:ok, false, nil, inputs}
+  defp capabilities(["--blackbox", executable, state, grants | rest], scope) do
+    with {:ok, adapter} <- BlackboxAdapter.configure(executable, state, grants, scope) do
+      settings = %{
+        profiles: %{BlackboxAdapter.profile() => 1},
+        local_model: nil,
+        destination: nil,
+        blackbox: adapter,
+        valid_input: &Artifact.valid_id?/1,
+        granted: &BlackboxAdapter.granted?(adapter, &1)
+      }
+
+      {:ok, settings, rest}
+    end
+  end
+
+  defp capabilities(inputs, _scope), do: {:ok, inventory(false, nil), inputs}
+
+  defp inventory(effects, local) do
+    %{
+      profiles: Profile.versions(effects, local),
+      local_model: local,
+      destination: if(effects, do: &Effects.deliver/3),
+      blackbox: nil,
+      valid_input: &match?({:ok, _}, Profile.input(&1)),
+      granted: fn _ -> true end
+    }
+  end
 end

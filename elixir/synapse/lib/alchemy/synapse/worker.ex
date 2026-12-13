@@ -1,14 +1,28 @@
 defmodule Alchemy.Synapse.Worker do
   @moduledoc false
 
-  alias Alchemy.Synapse.{Budget, Effects, Ledger, Profile}
+  alias Alchemy.Synapse.{BlackboxAdapter, Budget, Effects, Ledger, Profile}
   @budget_poll_ms 50
 
+  def run(run, context, publish \\ &Ledger.publish/2)
+
   def run(
-        run,
-        %{conn: conn, tasks: tasks} = context,
-        publish \\ &Ledger.publish/2
-      ) do
+        %{profile: "investigate_failure", revision: 1} = run,
+        %{conn: conn, blackbox: adapter},
+        _publish
+      )
+      when is_map(adapter) do
+    with true <- BlackboxAdapter.granted?(adapter, run.input),
+         :ok <- Ledger.start_step(conn, run, 0),
+         {:ok, report} <- BlackboxAdapter.investigate(adapter, run.input) do
+      Ledger.publish_investigation(conn, run, report)
+    else
+      false -> {:error, :unavailable_reference}
+      error -> error
+    end
+  end
+
+  def run(run, %{conn: conn, tasks: tasks} = context, publish) do
     with {:ok, [_, first, second, _]} <- Profile.plan(run.profile, run.revision),
          {:ok, input} <- Profile.input(run.input),
          :ok <- prepare(conn, run),
