@@ -6,6 +6,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -25,7 +26,6 @@ from test_m4_compat import commit
 
 BACKENDS = ("otp", "rabbitmq")
 CANARY_TOTAL = 50
-PREVIOUS_COMMIT = "c7232324dd8d4262bf110cc867246f0384597638f6e5663640c3c5038028a208"
 PREVIOUS_MANIFEST = "7dfaccc6b3dcafdbdc10b4f68df617328e83fb6402eaf421416221e19f7e3f63"
 
 
@@ -145,15 +145,16 @@ def run(args, work, cluster, broker):
             assert first["stage"] == "canary" and first["passed"] and first["pool"] != args.pool
             assert first["candidate"] == report["candidate"] and len(first["cases"]) == CANARY_TOTAL
             report["first_pool"] = {"pool": first["pool"], "report_sha256": checksum(args.first_pool_report)}
+            if checksum(args.previous_packages / MANIFEST) != args.previous_manifest_sha256:
+                raise ValueError("The prior manifest does not match the attested digest")
             prior = package(args.previous_packages, work / "previous")
-            assert prior["source_commit"] == PREVIOUS_COMMIT and prior["manifest_sha256"] == PREVIOUS_MANIFEST
             assert prior["source_commit"] != report["candidate"]["source_commit"]
             report["previous"] = prior
             report["previous_trials_per_cell"] = args.per_cell
         cluster.sql((work / "candidate/priv/lab.sql").read_text(encoding="utf8"))
         asyncio.run(rehearse(work, cluster, broker, report, args))
         report["passed"] = True
-    except (AssertionError, RuntimeError, TimeoutError, subprocess.SubprocessError, sqlite3.Error) as failure:
+    except (AssertionError, RuntimeError, TimeoutError, ValueError, subprocess.SubprocessError, sqlite3.Error) as failure:
         report["failure"] = {"kind": type(failure).__name__, "detail": str(failure)[:2048]}
         raise
     finally:
@@ -166,6 +167,8 @@ def main():
     parser.add_argument("--pool", required=True)
     parser.add_argument("--candidate-packages", required=True, type=Path)
     parser.add_argument("--previous-packages", type=Path)
+    parser.add_argument("--previous-manifest-sha256", default=PREVIOUS_MANIFEST,
+                        help="SHA-256 of the independently verified prior manifest")
     parser.add_argument("--first-pool-report", type=Path)
     parser.add_argument("--per-cell", type=int, choices=range(1, 126), default=125)
     parser.add_argument("--rabbitmq-root", required=True, type=Path)
@@ -175,6 +178,8 @@ def main():
     args = parser.parse_args()
     if args.stage == "rollback" and not (args.previous_packages and args.first_pool_report):
         parser.error("rollback requires a prior package and a successful first-pool report")
+    if not re.fullmatch("[a-f0-9]{64}", args.previous_manifest_sha256):
+        parser.error("the prior manifest digest must be a lowercase SHA-256")
     if args.inside:
         socket, outer, uid, gid = args.inside
         verify_namespace(int(outer))

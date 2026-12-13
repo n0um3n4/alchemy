@@ -65,11 +65,12 @@ Use `ACK_TRIALS_PER_CELL=2` for a rehearsal. The [reference workflow](../../.git
 
 ## Candidate withdrawal
 
-Use the candidate packaging workflow to obtain the two attested manifests and verify both before installing. Dispatch the ACKcident reference workflow with the candidate packaging run ID to exercise 50 cases in the first isolated pool. Download its `ack-candidate-canary` artifact. In a second isolated pool, use the same candidate archive, the previous verified package and the first-pool report.
+Use the candidate packaging workflow to obtain the two attested manifests and verify both before installing. Record the previous manifest's SHA-256 as `previous_manifest_sha256`. Dispatch the ACKcident reference workflow with the candidate packaging run ID to exercise 50 cases in the first isolated pool. Download its `ack-candidate-canary` artifact. In a second isolated pool, use the same candidate archive, the previous verified package and the first-pool report.
 
 ```sh
 python3 scripts/test_ack_rollback.py rollback --pool second-pool \
   --candidate-packages candidates --previous-packages previous \
+  --previous-manifest-sha256 "$previous_manifest_sha256" \
   --first-pool-report first-pool/ack-3-canary.json \
   --rabbitmq-root "$rabbitmq" \
   --namespace 'unshare --user --map-root-user --net --pid --fork --mount-proc --kill-child' \
