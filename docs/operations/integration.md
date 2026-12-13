@@ -37,4 +37,17 @@ Run 30 clean repetitions per variant on the real broker and compare with the OTP
 | Corrupt an artifact, skip a sequence or introduce an unsupported schema | Reject corruption and version mismatches. Record a gap for missing trace sequence numbers. |
 | Terminate the coordinator after commit | Reconcile by the durable ledger, fence stale owners, preserve evidence and clean up only owned resources. |
 
-**Evidence package** Include the signed manifest, client versions, run count, normalized expectations and observed outputs, workload seed, independent counts, assertion failures, cancellation and cleanup records. A retry cannot erase an earlier failure. Close the gate only when all expected outcomes match on the recorded candidate.
+**Evidence package** Include the signed manifest, client versions, run count, normalized expectations and observed outputs, workload seed, independent counts, assertion failures, cancellation and cleanup records. A retry cannot erase an earlier failure. The integration owner accepts the milestone after all outcomes match and the manifest verifies against the recorded candidate.
+
+GitHub Actions attests the manifest after the checks pass on `main`. Download the checked `integration-evidence` archive and verify it using the full tested commit from the workflow run. Run the commands from the extracted archive.
+
+```sh
+gh attestation verify m4-manifest.json --repo n0um3n4/alchemy \
+  --signer-workflow n0um3n4/alchemy/.github/workflows/ci.yml \
+  --source-ref refs/heads/main --source-digest "$tested_commit" \
+  --deny-self-hosted-runners
+jq -r '.evidence_sha256 | to_entries[] | "\(.value)  \(.key)"' m4-manifest.json \
+  | sha256sum --check
+```
+
+Record the accepted commit, manifest digest and workflow run in the integration evidence. The [production runbook](production.md) governs package signatures and independent release approval.
