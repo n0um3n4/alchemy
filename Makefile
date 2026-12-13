@@ -175,6 +175,12 @@ test-m3-upgrade: build-ack-lab build-blackbox build-synapse ## Restore disposabl
 	cargo build --locked --release -p entropy
 	$(PYTHON) scripts/test_m3_upgrade.py
 
+.PHONY: test-m3-pressure
+test-m3-pressure: test-ack-limits build-blackbox build-synapse ## Exercise bounded pressure and recovery on all five betas
+	cargo build --locked -p paradox
+	cargo build --locked --release -p entropy
+	$(PYTHON) scripts/test_m3_pressure.py --strace "$(ENTROPY_TRACER)"
+
 test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent prototype installations
 	cargo build --locked --release -p ackcident -p paradox -p entropy
 	@for product in ackcident paradox blackbox entropy synapse; do \

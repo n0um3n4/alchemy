@@ -97,8 +97,9 @@ Entry requires M1. Run the five stage-one plans in parallel or in the solo order
 
 Complete every stage-two product plan. Use a dedicated runner pool with resource quotas for integration tests.
 
-- [ ] **M3.1** As an operator, I can see how every server reacts to pressure.
+- [x] **M3.1** As an operator, I can see how every server reacts to pressure.
   - Run controlled overload, disconnect, timeout and cancellation cases per product. Preserve the failure code, maximum resource use, queued count and recovery record. Require bounded admission and zero work left without an owner.
+  - `make test-m3-pressure` records admission, process RSS, timeout and recovery for all five betas in `dist/m3-pressure.json`. [Pressure evidence](docs/engineering/m3-beta.md)
 - [x] **M3.2** As a maintainer, I can upgrade a beta without silently changing the evidence.
   - Read old fixture revisions, surface an unsupported new major version and verify interrupted writes stay invisible. Perform a backup and restore using a disposable lab.
   - `make test-m3-upgrade` restores M2 records in a fresh lab, verifies a killed transaction stayed invisible and rejects unsupported journal and history versions. [Upgrade evidence](docs/engineering/m3-beta.md)

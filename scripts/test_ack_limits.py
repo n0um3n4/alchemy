@@ -50,6 +50,13 @@ def active(state):
         return connection.execute("SELECT COUNT(*) FROM runs WHERE ended_at IS NULL").fetchone()[0]
 
 
+def resident_peak(pid):
+    for line in Path(f"/proc/{pid}/status").read_text(encoding="utf8").splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1])
+    raise AssertionError(("missing RSS high-water mark", pid))
+
+
 async def check_burst(executable, work, socket):
     state = work / "burst"
     jobs = 100
@@ -101,6 +108,7 @@ async def check_burst(executable, work, socket):
         assert replay["run_id"] == first_run
         journal = state / "runs.sqlite"
         assert records(journal, "runs") == records(journal, "run_recipes") == active(state) == 4
+        peak = resident_peak(wire.process.pid)
 
         for run_id in admitted.values():
             next_request += 1
@@ -114,7 +122,7 @@ async def check_burst(executable, work, socket):
         assert await wire.finish() == (b"", b"")
     assert decision(state, fresh["run_id"])[0] == "cancelled"
     return {"requested": jobs, "burst_admitted": initial_admissions, "maximum_active": len(admitted), "busy": len(rejected),
-            "elapsed_ms": round(elapsed * 1000), "duplicate_reused_lease": True,
+            "elapsed_ms": round(elapsed * 1000), "duplicate_reused_lease": True, "peak_rss_kib": peak,
             "active_after_disconnection": active(state)}
 
 

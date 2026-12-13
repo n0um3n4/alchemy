@@ -51,7 +51,6 @@ jobs:
         run: mix deps.get --check-locked
       - run: make test-ack-lab test-ack-control test-ack-par
       - run: make test-paradox-beta
-      - run: make test-ack-limits
       - run: make test-ack-diagnostics
       - run: make test-ack-reduction
       - name: Run the ACKcident beta matrix in a disposable broker namespace
@@ -89,6 +88,7 @@ jobs:
       - run: make test-synapse-leases
       - run: make test-synapse-effects
       - run: make test-m3-upgrade
+      - run: make test-m3-pressure
       - name: Verify the pinned Synapse CPU model on a disposable runner
         run: |
           model_dir=$(mktemp -d "$RUNNER_TEMP/alchemy-model.XXXXXXXX")
@@ -113,6 +113,21 @@ jobs:
       - name: Verify independent prototype installations
         run: |
           make test-m2 M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
+      - name: Archive synthetic beta evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: beta-evidence
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            dist/ack-2-*.json
+            dist/par-2-register.json
+            dist/bbx-2-*.json
+            dist/ent-1-wire.json
+            dist/ent-2-*.json
+            dist/syn-2-*.json
+            dist/m3-upgrade.json
+            dist/m3-pressure.json
       - name: Rebuild and verify test failure propagation
         if: github.event_name == 'workflow_dispatch' && inputs.reproduce
         run: |
