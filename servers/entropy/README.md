@@ -90,3 +90,9 @@ The reference runner used four vCPUs, local ext4 storage and an 8 GiB cgroup wit
 `make test-entropy-soak` exercises four concurrent stdio requests on synthetic Rust and Elixir source graphs. `make fuzz-entropy` spends one measured CPU hour on source parsing and another on registered diff handling. The hosted jobs at `e2ac3e6` completed with zero failures. They verified 16,213 sealed reports and measured cancellation inside a traversal at 4.95 ms.
 
 The hosted soak report SHA-256 is `8569310b9ba83fe03ae96cf9202b75107145e076d5612d1788e93e2e69f57eca`. The parser and diff report digests are `cfb17f2986c4cc4c6defd3e48bee96be1bb7afeea3786a066b7151a3da34d29a` and `d8c29dea3004e3316f074846a636e572e048d525f6c7036c354587370e46207c`. The artifacts include raw wave timings, resource usage and the generator seed. [Hosted qualification](https://github.com/n0um3n4/alchemy/actions/runs/49060261050)
+
+## Parser rollback
+
+If the candidate changes an expected result, stop analyses and preserve the source revisions and affected reports. Quarantine the associated index generation. Restore the pinned reference binary, reimport the immutable sources into a fresh workspace, and compare the regenerated graph and impact reports with the reference before resuming.
+
+Build the reference checkout at `3e35f8a` with `cargo build --locked --release -p entropy`, then run `make test-entropy-rollback ENTROPY_BASELINE_ROOT=/path/to/reference`. The drill compares the candidate and reference against the annotated cases and the full benchmark fixture. A separate control omits a module and reports partial coverage. The hosted drill at `c3c38fe` preserved that generation in quarantine and restored all 40,000 edges and the report affecting 98 modules in 5.14 seconds. The report SHA-256 is `4cb523254895c92f69f70ff7656566db27e40bf558c85874c640670086f6ad98`. [Hosted rollback evidence](https://github.com/n0um3n4/alchemy/actions/runs/49073418495)

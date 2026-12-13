@@ -51,7 +51,8 @@ Enter after M4. At the M4 integration test, change the synthetic inventory store
 - [x] **ENT-3.2** As an operator, I can contain expensive and malformed inputs.
   - **Acceptance** · Run four concurrent requests for 60 minutes against a mixed corpus. Bound queue depth and memory, cancel a large traversal within two seconds, and reject excess work. Fuzz parsers and diff handling for one hour each. Preserve minimized failures and require zero unresolved crashes or hangs.
   - The hosted run completed 16,211 four-call waves in 3,600.11 seconds at 326,920 KiB peak RSS. The overload control admitted four requests and returned `busy` for eight. A large traversal cancelled in 4.95 ms. Both input workloads completed a CPU hour with zero failures. [Pressure and parser evidence](../../../servers/entropy/README.md#sustained-pressure)
-- [ ] **ENT-3.3** As a release engineer, I can recover from a bad parser release.
+- [x] **ENT-3.3** As a release engineer, I can recover from a bad parser release.
   - **Acceptance** · Shadow the candidate against the prior stable extractor or first-release baseline. Explain every changed golden result. Restore the prior build, invalidate the incompatible index and reproduce the reference report within ten minutes on the benchmark fixture. Attach the drill log to M5.
+  - The hosted run reproduced all 40 verified edges and 20 unresolved references without golden changes. It quarantined the incompatible generation and restored the benchmark index and complete report in 5.14 seconds. [Rollback procedure and evidence](../../../servers/entropy/README.md#parser-rollback)
 
 M6 requires the suite release review as well as this evidence. Publish supported syntax and known blind spots alongside every release.
