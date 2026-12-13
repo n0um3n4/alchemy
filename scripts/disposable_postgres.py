@@ -31,13 +31,13 @@ class Cluster:
 
 
 @contextmanager
-def prepared_postgres():
+def prepared_postgres(*, data_parent=None):
     binaries = Path(subprocess.check_output(["pg_config", "--bindir"], text=True).strip())
     with TemporaryDirectory(prefix="alchemy-pg-", dir="/tmp") as name, TemporaryFile() as log:
         directory = Path(name)
         socket = directory / "socket"
         socket.mkdir(mode=0o700)
-        data = directory / "data"
+        data = (directory if data_parent is None else data_parent) / "data"
         subprocess.run(
             [binaries / "initdb", "-D", data, "-U", ADMIN, "--auth-local=trust",
              "--auth-host=reject", "--no-locale", "--encoding=UTF8"],

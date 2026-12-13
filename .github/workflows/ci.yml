@@ -164,6 +164,10 @@ jobs:
         run: |
           make test-synapse-outage M4_BETA_ROOT="$RUNNER_TEMP/alchemy-beta-baseline" \
             M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --kill-child --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
+      - name: Recover owned evidence after disposable volumes fill
+        run: |
+          make test-m5-storage-recovery \
+            M5_STORAGE_NAMESPACE="sudo -n unshare --mount --net --pid --fork --mount-proc --kill-child --propagation private -- /usr/bin/env PATH=\"$PATH\" LC_ALL=C.UTF-8 MIX_ENV=test"
       - name: Verify scoped Blackbox delegation on the recorded live traces
         run: |
           make test-m5-delegation M2_PROCESS_SANDBOX="sudo -n unshare --net --pid --fork --mount-proc --kill-child --setuid $(id -u) --setgid $(id -g) -- /usr/bin/env PATH=\"$PATH\""
@@ -181,6 +185,7 @@ jobs:
             dist/m4-manifest.json
             dist/m4-failed-*.json
             dist/m5-delegation.json
+            dist/m5-storage-recovery.json
             dist/bbx-3-rollback.json
             dist/par-3-shadow*.json
             dist/syn-3-outage.json

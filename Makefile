@@ -285,6 +285,12 @@ M4_EVIDENCE_DIR ?= dist
 test-m5-delegation: ## Replay recorded M4 traces through Blackbox and Synapse
 	$(M2_PROCESS_SANDBOX) $(PYTHON) scripts/test_m5_delegation.py "$(M4_EVIDENCE_DIR)"
 
+.PHONY: test-m5-storage-recovery
+M5_STORAGE_NAMESPACE ?= unshare --user --map-current-user --keep-caps --mount --net --pid --fork --mount-proc --kill-child --propagation private
+test-m5-storage-recovery: build-ack-lab build-blackbox build-synapse ## Exercise full disposable volumes across the five servers
+	cargo build --locked --release -p ackcident -p paradox -p entropy
+	$(PYTHON) scripts/test_m5_storage_recovery.py --namespace '$(M5_STORAGE_NAMESPACE)'
+
 test-m2: build-ack-lab build-blackbox build-synapse ## Verify five independent prototype installations
 	cargo build --locked --release -p ackcident -p paradox -p entropy
 	@for product in ackcident paradox blackbox entropy synapse; do \
