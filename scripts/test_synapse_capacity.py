@@ -59,9 +59,19 @@ def database_time(cluster):
     return int(cluster.sql("SELECT floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000);", read_only=True))
 
 
-async def lose_and_restart(stack, workers, cluster, directory, cpu, start, report):
+def busiest_worker(cluster, owners):
+    rows = cluster.sql("""
+        SELECT lease_owner, count(*) FROM synapse_runs
+        WHERE state = 'running' GROUP BY lease_owner;
+        """, read_only=True).splitlines()
+    counts = {owner: int(count) for owner, count in (row.split("|") for row in rows)}
+    return max(range(len(owners)), key=lambda index: counts.get(owners[index], 0))
+
+
+async def lose_and_restart(stack, workers, cluster, directory, pairs, start, report):
     await asyncio.sleep(max(0, start + WARMUP + LOSS_AT - monotonic()))
-    original, owner = workers[0]
+    slot = busiest_worker(cluster, [owner for _, owner in workers])
+    original, owner = workers[slot]
     stopped = database_time(cluster)
     original.process.kill()
     await original.process.wait()
@@ -73,7 +83,7 @@ async def lose_and_restart(stack, workers, cluster, directory, cpu, start, repor
     report["outage"] = {"stopped_at_ms": stopped, "abandoned": abandoned, "owner": owner}
     assert abandoned, "The trial must interrupt at least one running workflow"
     await asyncio.sleep(RESTART_AFTER)
-    workers[0] = await stack.enter_async_context(worker(cluster.socket, directory, cpu))
+    workers[slot] = await stack.enter_async_context(worker(cluster.socket, directory, pairs[slot]))
     report["outage"]["restarted_at_ms"] = database_time(cluster)
 
 
@@ -280,7 +290,7 @@ async def rehearse(cluster, directory, report):
         async with asyncio.TaskGroup() as group:
             group.create_task(submit(wire, meta, pending, start))
             group.create_task(collect(wire, pending, report))
-            group.create_task(lose_and_restart(stack, workers, cluster, directory, pairs[0], start, report))
+            group.create_task(lose_and_restart(stack, workers, cluster, directory, pairs, start, report))
             group.create_task(observe_memory(workers, start + WARMUP + SECONDS, report))
         assert not pending
         for _ in range(40):

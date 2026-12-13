@@ -134,11 +134,7 @@ async def gateway(directory, keys, role, port):
 async def node_loss(lab, stack, cluster, workers, pairs, started, report):
     when = started + lab.workload.warmup + lab.workload.loss_at
     await asyncio.sleep(max(0, when - monotonic()))
-    lease_counts = dict(line.split("|") for line in cluster.sql("""
-        SELECT lease_owner, count(*) FROM synapse_runs
-        WHERE state = 'running' GROUP BY lease_owner;
-        """, read_only=True).splitlines())
-    slot = max(range(len(workers)), key=lambda index: int(lease_counts.get(workers[index][1], 0)))
+    slot = capacity.busiest_worker(cluster, [owner for _, owner, _ in workers])
     process, owner, _log = workers[slot]
     at = capacity.database_time(cluster)
     process.kill()
