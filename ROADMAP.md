@@ -1,6 +1,6 @@
 # Alchemy • Engineering roadmap
 
-**Target release** 1.0.0 · **License** The Unlicense · **Status** experimental developer preview · **Primary platform** Linux x86-64
+**Target release** 1.0.0 · **License** The Unlicense · **Status** experimental beta · **Primary platform** Linux x86-64
 
 Build five independently installable Model Context Protocol servers. Start with one question a reviewer can reproduce in minutes. Can the same order reserve stock twice if its worker dies just after a database commit? The answer must be verifiable with or without an AI model.
 
@@ -103,10 +103,11 @@ Complete every stage-two product plan. Use a dedicated runner pool with resource
 - [x] **M3.2** As a maintainer, I can upgrade a beta without silently changing the evidence.
   - Read old fixture revisions, surface an unsupported new major version and verify interrupted writes stay invisible. Perform a backup and restore using a disposable lab.
   - `make test-m3-upgrade` restores M2 records in a fresh lab, verifies a killed transaction stayed invisible and rejects unsupported journal and history versions. [Upgrade evidence](docs/engineering/m3-beta.md)
-- [ ] **M3.3** As a beta user, I can distinguish each supported claim from its limits.
+- [x] **M3.3** As a beta user, I can distinguish each supported claim from its limits.
   - Publish the ACK-2 adapter matrix, PAR-2 oracle comparison, BBX-2 rule corpus, ENT-2 accuracy report and SYN-2 node-loss results. Reproduce them from a fresh install on a second runner.
+  - All five beta workloads passed on a fresh Ubuntu runner. Its independently installed processes and 21 reports bind the frozen beta source to the measured results. [Beta evidence](docs/engineering/m3-beta.md)
 
-**Exit** Five installable betas. Freeze the candidate protocol, model and artifact revisions for the integration suite. New incompatible changes restart affected qualification.
+**Exit** Five installable betas. The [beta evidence](docs/engineering/m3-beta.md) records the frozen source, contracts and model. New incompatible changes restart affected qualification.
 
 ## M4 Integrate the five servers
 

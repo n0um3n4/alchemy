@@ -1,5 +1,19 @@
 # M3 beta evidence
 
+## Frozen beta and second runner
+
+The frozen beta source is `a7b17a507e112633ceae30c480a4f33b238fb5619860eaef6bb8541e12838e59`. Its supported MCP revisions are `2025-11-25` and `2026-07-28` with the v1 artifact contracts. The hosted Ubuntu 24.04 job used PostgreSQL 16.16 and preserved 21 synthetic reports in its `beta-evidence` artifact. It built the five products independently and exercised each in an isolated install. The local run used PostgreSQL 18 and the same pinned source and model. [GitHub Actions run and artifact](https://github.com/n0um3n4/alchemy/actions/runs/49045254303)
+
+| Product | Reproduced result | Report |
+|---|---|---|
+| ACKcident | 400 runs across OTP and RabbitMQ matched independent counts. The broker recovery retained an unrelated queue. A reduced replay reproduced the duplicate and the fixed worker recorded one effect. | `ack-2-matrix.json` |
+| Paradox | The bounded register checker agreed with the permutation oracle on 10,000 seeded histories. Nine histories per MCP revision exercised independently checked witnesses and refuted stale reads. | `par-2-register.json` and the oracle output in CI |
+| Blackbox | Eight deployment comparisons and seven queue fixtures exercised attribution, missing data and contradiction controls. Rule replay and interrupted import preserved stable evidence. | `bbx-2-deployment.json`, `bbx-2-queue.json`, `bbx-2-replay.json`, `bbx-2-recovery.json` |
+| Entropy | The source oracle checked 40 supported and 20 unresolved references. Incremental and cold results matched over 100 commits. The suite also checked layer drift, branching and the 3/7 coupling example. | `ent-1-wire.json` and `ent-2-*.json` |
+| Synapse | Replacement recovered work after 15.05 seconds before dispatch and 15.00 seconds after dispatch. The preexisting completion remained visible in the 682 ms post-completion control. | `syn-2-leases.json`, `syn-2-effects.json`, `syn-2-diagnostics.json` |
+
+Synapse's pinned SmolLM2-135M-Instruct Q4_K_M weights have SHA-256 `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`. On the hosted runner the 256-token completion trial used 157,748 KiB peak RSS and produced its first token after 148.81 ms. The cancellation trial reaped its process in 5.49 ms. Forced exit and adapter loss both released the native process, and a replacement completed. These measurements use the synthetic lab profile and are beta evidence for the pinned model. [Model setup and limits](../../elixir/synapse/README.md)
+
 ## Bounded pressure
 
 `make test-m3-pressure` starts separate processes on Linux with disposable storage and private PostgreSQL. The Rust analysis processes run with a 256 MiB address space limit. The pressure harness sets CPU and file descriptor limits and records the kernel's resident-memory high-water mark for each observed server process. These small workloads establish behavior at the exercised limits.

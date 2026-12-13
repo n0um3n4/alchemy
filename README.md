@@ -3,13 +3,13 @@
 **Five MCP servers for testing, explaining and coordinating software systems.**  
 [Roadmap](ROADMAP.md) · [Design index](docs/INDEX.md) · [Story backlog](planning/backlog.csv) · [First sprint](docs/engineering/first-sprint.md) · [License](LICENSE)
 
-**Experimental developer preview.** All five MCP prototypes can run independently. ACKcident and Paradox reproduce a lost acknowledgement and check the durable effects. Blackbox investigates a synthetic trace, Entropy analyzes two source revisions, and Synapse runs a local workflow with deterministic model doubles. [Preview evidence and scope](docs/engineering/m2-preview.md)
+**Experimental beta.** All five MCP servers run independently. ACKcident exercises retries against OTP and RabbitMQ, Paradox checks reservation and register histories, Blackbox investigates sealed evidence, Entropy compares immutable source revisions, and Synapse recovers leased work with an optional pinned CPU model. [Beta evidence and limits](docs/engineering/m3-beta.md)
 
 ## Start with one order
 
 A worker reserves stock, commits, and dies before acknowledging the message. A delivery retry creates a second reservation. Can the team prove it, explain it and demonstrate a fix?
 
-| Project roadmap | Role in the example | Prototype setup |
+| Project roadmap | Role in the example | Setup |
 |---|---|---|
 | [<img src="docs/assets/logos/entropy.png" width="64" height="64" alt=""><br>**Entropy**](docs/servers/entropy/ROADMAP.md) | Finds which worker depends on the changed store | [Rust](servers/entropy/README.md) |
 | [<img src="docs/assets/logos/ackcident.png" width="64" height="64" alt=""><br>**ACKcident**](docs/servers/ackcident/ROADMAP.md) | Stops the test worker at a controlled checkpoint | [Rust and an Elixir worker](servers/ackcident/README.md) |
