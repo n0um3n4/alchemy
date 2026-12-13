@@ -2,7 +2,10 @@
 
 import argparse
 import asyncio
+from bisect import bisect_left
+from collections import Counter
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 import json
 from math import ceil
 from pathlib import Path
@@ -28,6 +31,15 @@ SECONDS = 40
 WARMUP = 2
 LOSS_AT = 8
 RESTART_AFTER = 5
+LATENCY_BOUNDS_MS = (25, 50, 100, 150, 250, 500, 1_000, 2_000, 5_000, 15_000, 30_000)
+
+
+@dataclass(frozen=True)
+class Workload:
+    warmup: int
+    seconds: int
+    loss_at: int
+    restart_after: int
 
 
 @asynccontextmanager
@@ -64,14 +76,15 @@ async def lose_and_restart(stack, workers, cluster, directory, cpu, start, repor
     report["outage"]["restarted_at_ms"] = database_time(cluster)
 
 
-async def submit(wire, meta, pending, start):
-    for index in range((WARMUP + SECONDS) * RATE):
+async def submit(wire, meta, pending, start, workload=None):
+    warmup, seconds = (workload.warmup, workload.seconds) if workload else (WARMUP, SECONDS)
+    for index in range((warmup + seconds) * RATE):
         scheduled = start + index / RATE
         await asyncio.sleep(max(0, scheduled - monotonic()))
         assert len(pending) < 32, "The client exceeded its bounded outstanding submissions"
         request_id = index + 10
         key = f"scheduler_{index:05d}"
-        pending[request_id] = (key, scheduled, monotonic(), index < WARMUP * RATE)
+        pending[request_id] = (key, scheduled, monotonic(), index < warmup * RATE)
         await wire.send({"id": request_id, "method": "tools/call", "params": {
             **meta, "name": "synapse_submit",
             "arguments": {"profile": PROFILE, "input_id": INPUT, "request_key": key},
@@ -80,21 +93,34 @@ async def submit(wire, meta, pending, start):
 
 
 async def collect(wire, pending, report):
-    for _ in range((WARMUP + SECONDS) * RATE):
+    diagnostics = {}
+    errors = {}
+    for _ in range((report["warmup_seconds"] + report["seconds"]) * RATE):
         response = await wire.receive()
         key, scheduled, sent, warmup = pending.pop(response["id"])
         sample = {"request_key": key, "warmup": warmup, "send_delay_ms": (sent - scheduled) * 1000,
                   "submission_ms": (monotonic() - sent) * 1000}
+        if "error" in response:
+            report["unexpected_reply"] = {**sample, "reply": response}
+            raise AssertionError(report["unexpected_reply"])
         result = response["result"]
         if result["isError"]:
             error = result["structuredContent"]
-            assert error["code"] == "busy", error
-            assert await wire.diagnostic() == error
+            assert error["code"] == "busy" and error["retry"] == "backoff", error
+            correlation = error["correlation_id"]
+            assert correlation not in errors
+            errors[correlation] = error
+            assert json.loads(result["content"][0]["text"]) == error
+            diagnostic = await wire.diagnostic()
+            correlation = diagnostic["correlation_id"]
+            assert correlation not in diagnostics
+            diagnostics[correlation] = diagnostic
             sample["error"] = error
         else:
             sample["run_id"] = result["structuredContent"]["run_id"]
             assert result["structuredContent"]["state"] == "queued", result
         report["submissions"].append(sample)
+    assert errors == diagnostics, "Each busy response must have a matching redacted diagnostic"
 
 
 async def observe_memory(workers, until, report):
@@ -106,7 +132,7 @@ async def observe_memory(workers, until, report):
         await asyncio.sleep(0.5)
 
 
-def ledger(cluster):
+def ledger(cluster, *, timeout=5):
     records = cluster.sql("""
         SELECT json_build_object(
           'run_id', r.run_id, 'request_key', r.request_key, 'state', r.state,
@@ -119,7 +145,7 @@ def ledger(cluster):
         FROM synapse_runs r JOIN synapse_events e USING (run_id)
         WHERE r.workspace_id = 'scheduler_rehearsal'
         GROUP BY r.run_id ORDER BY r.request_key;
-        """, read_only=True)
+        """, read_only=True, timeout=timeout)
     return [json.loads(line) for line in records.splitlines()]
 
 
@@ -161,6 +187,14 @@ def percentile(values, rank):
     return values[ceil(len(values) * rank / 100) - 1]
 
 
+def histogram(values):
+    counts = Counter(bisect_left(LATENCY_BOUNDS_MS, value) for value in values)
+    return {
+        "upper_bounds_ms": LATENCY_BOUNDS_MS,
+        "bucket_counts": [counts[index] for index in range(len(LATENCY_BOUNDS_MS) + 1)],
+    }
+
+
 def verify(report):
     rows = report["ledger"]
     accepted = {sample["run_id"]: sample for sample in report["submissions"] if "run_id" in sample}
@@ -186,6 +220,14 @@ def verify(report):
     measured = [sample for sample in report["submissions"] if not sample["warmup"]]
     healthy = [sample["delay_ms"] for sample in dispatches if not sample["outage"] and not sample["warmup"]]
     disrupted = [sample["delay_ms"] for sample in dispatches if sample["outage"] and not sample["warmup"]]
+    assert healthy and disrupted, "The trial must observe dispatch both during and outside the node outage"
+    report["histograms"] = {
+        "submission": histogram(sample["submission_ms"] for sample in measured),
+        "dispatch_healthy": histogram(healthy),
+        "dispatch_outage": histogram(disrupted),
+        "queue_age": histogram(sample["delay_ms"] for sample in dispatches
+                               if not sample["warmup"] and sample["step"] == 0 and sample["attempt"] == 1),
+    }
     report["summary"] = {
         "submitted": len(measured), "accepted": sum("run_id" in sample for sample in measured),
         "busy": sum("error" in sample for sample in measured),
@@ -193,8 +235,9 @@ def verify(report):
         "send_delay_p99_ms": percentile([sample["send_delay_ms"] for sample in measured], 99),
         "dispatch_p99_ms": percentile(healthy, 99),
         "outage_dispatch_p99_ms": percentile(disrupted, 99),
+        "retried_dispatches": sum(sample["attempt"] > 1 for sample in dispatches if not sample["warmup"]),
     }
-    assert len(measured) == RATE * SECONDS
+    assert len(measured) == RATE * report["seconds"]
     assert report["summary"]["submit_p95_ms"] < 150 and report["summary"]["dispatch_p99_ms"] < 1_000
 
 

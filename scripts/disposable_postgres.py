@@ -19,13 +19,13 @@ class Cluster:
     binaries: Path
     socket: Path
 
-    def sql(self, statement, *, role=ADMIN, variables=(), read_only=False):
+    def sql(self, statement, *, role=ADMIN, variables=(), read_only=False, timeout=5):
         options = [option for name, value in variables for option in ("-v", f"{name}={value}")]
         env = {**SERVER_ENV, "PGOPTIONS": "-c default_transaction_read_only=on"} if read_only else SERVER_ENV
         result = subprocess.run(
             [self.binaries / "psql", "-XAtw", "-h", self.socket, "-U", role, "-d", "postgres",
              "-v", "ON_ERROR_STOP=1", *options],
-            input=statement, text=True, capture_output=True, env=env, timeout=5, check=True,
+            input=statement, text=True, capture_output=True, env=env, timeout=timeout, check=True,
         )
         return result.stdout.strip()
 
