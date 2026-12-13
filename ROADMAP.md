@@ -113,16 +113,16 @@ Complete every stage-two product plan. Use a dedicated runner pool with resource
 
 Entry requires all five betas. Use the [acceptance scenario](docs/operations/integration.md). Run real MCP processes with the synthetic inventory application and an explicitly enabled adapter.
 
-- [ ] **M4.1** As a reviewer, I can follow a source change through to a checked failure.
+- [x] **M4.1** As a reviewer, I can follow a source change through to a checked failure.
   - Change `Inventory.Store`. Verify ENT suggests the worker test, ACK records a post-commit crash, PAR reports the duplicated effect, and BBX cites two events when invoked both directly and through SYN.
-- [ ] **M4.2** As a developer, I can demonstrate the fix without changing the question.
+- [x] **M4.2** As a developer, I can demonstrate the fix without changing the question.
   - Replay with the idempotent worker. Require exactly one durable effect, a satisfied safety property, successful completion and no duplicate finding. Repeat each variant 30 times in clean namespaces with zero discrepancies.
-- [ ] **M4.3** As a skeptical reviewer, I can distinguish an inconclusive result from success.
+- [x] **M4.3** As a skeptical reviewer, I can distinguish an inconclusive result from success.
   - Remove final observations, revoke an adapter, expire a reference, send a known incompatible schema and corrupt a manifest. Verify documented failure responses and no unexpected downstream calls.
 - [ ] **M4.4** As an integrator, I can mix supported releases.
   - Exercise candidate/candidate and both directions against the previous supported contract. Record per-client, per-server results and upgrade order. For first release use a frozen beta baseline. Save a complete evidence chain and a regression fixture.
 
-**Exit** A replayable integration report binds all five build digests and the tested contract versions.
+**Exit** A replayable integration report binds all five build digests and the tested contract versions. See the [integration evidence](docs/engineering/m4-evidence.md).
 
 ## M5 Qualify the release candidates
 
