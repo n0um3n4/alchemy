@@ -34,6 +34,17 @@ defmodule Alchemy.Blackbox.Otlp do
     end
   end
 
+  def single_record(document) do
+    with {:ok, logs} <- descend([document], ["resourceLogs", "scopeLogs", "logRecords"]),
+         {:ok, spans} <- descend([document], ["resourceSpans", "scopeSpans", "spans"]),
+         [{kind, record}] <- Enum.map(logs, &{:log, &1}) ++ Enum.map(spans, &{:span, &1}),
+         {:ok, value} <- sanitize(kind, record) do
+      {:ok, value}
+    else
+      _ -> {:error, :invalid_input}
+    end
+  end
+
   defp descend(rows, []), do: {:ok, rows}
 
   defp descend(rows, [field | rest]) do

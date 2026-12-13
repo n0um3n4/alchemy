@@ -50,3 +50,13 @@ Run a candidate against a separate copy of the sealed sources while its prior bi
 The frozen synthetic corpus uses seed `42980351` and SHA-256 `ad5bc17a47e57ae0864a759272f5cd4239dc39cbe6c5f7f201eff24ac6f75b7a`. Each rule has 100 positive, 100 negative and 50 ambiguous cases. The hosted build at `1d56f2f` scored all 1,000 cases with 100% precision and recall per rule. All 200 ambiguous cases yielded abstentions. The four rules resolved 200, 1,220, 1,475 and 1,475 references respectively, with zero contradictions.
 
 `make test-blackbox-accuracy` produces `dist/bbx-3-held-out.json` and `dist/bbx-3-accuracy.json`. The hosted report's SHA-256 is `04e1c2112374cc2e21e48f939418f15400c094f3b57a19081f83ad27dbfac87e`. It includes the frozen labels, candidate executable digest, confusion matrices and actual observations for these synthetic cases. [Hosted evidence](https://github.com/n0um3n4/alchemy/actions/runs/49057091550)
+
+## Large offline OTLP cases
+
+For an operator-owned case, call `blackbox import-otlp-index STATE WORKSPACE ID FILE SERVICE...`. Each line contains a JSON object with `service_alias` and `otlp`. The `otlp` field carries a single-record OTLP log or span export envelope. Register every permitted service alias on import. Blackbox preserves the line ordinal, whitelisted structured fields and SHA-256 of the entire source. It keeps a single immutable indexed case per workspace with up to 250,000 observations. Input is bounded to 512 MiB, each line to 64 KiB and nesting to 32 levels.
+
+The importer stages a local SQLite database and publishes it after committing the normalized records and verifying its manifest and count. Keep the private state on one filesystem. An interrupted process can leave a staged file without a published case. After stopping importers, clear abandoned staging files for that scope. Retain earlier sealed stores with their compatible executable when rolling back.
+
+Use `blackbox otlp-index-summary STATE WORKSPACE ID` for registered service counts. `blackbox otlp-index-page STATE WORKSPACE ID [CURSOR]` reads up to 40 checked records. The `otlp-index-reader` command accepts one cursor per line for the same owned case, with an empty line requesting the first page. Each returned cursor binds that position to the sealed source digest. An expired source or mismatched cursor returns `unavailable_reference`.
+
+`make bench-blackbox-capacity` builds a 256 MiB synthetic export with 200,000 records across ten service aliases. It records three cold imports, serves 12,000 pages across eight readers and rejects an oversized source, an unregistered alias and excessive nesting. The raw timings, resource peaks and source SHA-256 are recorded in `dist/bbx-3-capacity.json`.

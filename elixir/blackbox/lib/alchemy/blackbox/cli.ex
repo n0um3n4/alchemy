@@ -1,7 +1,17 @@
 defmodule Alchemy.Blackbox.Cli do
   @moduledoc false
   require Logger
-  alias Alchemy.Blackbox.{Deployment, Ordering, Otlp, QueueSamples, Server, Store, TraceSnapshot}
+
+  alias Alchemy.Blackbox.{
+    Deployment,
+    Ordering,
+    Otlp,
+    OtlpIndex,
+    QueueSamples,
+    Server,
+    Store,
+    TraceSnapshot
+  }
 
   def main(args) do
     Logger.configure(level: :none)
@@ -64,6 +74,27 @@ defmodule Alchemy.Blackbox.Cli do
          :ok <- Store.put(store, id, "otlp", index) do
       {:ok, Map.take(index, ["normalizer", "source_sha256", "counts"])}
     end
+  end
+
+  defp run(["import-otlp-index", directory, workspace, id, file | aliases]) do
+    with {:ok, store} <- Store.open(directory, workspace),
+         :ok <- OtlpIndex.import(store, id, file, aliases) do
+      OtlpIndex.summary(store, id)
+    end
+  end
+
+  defp run(["otlp-index-summary", directory, workspace, id]) do
+    with {:ok, store} <- Store.open(directory, workspace), do: OtlpIndex.summary(store, id)
+  end
+
+  defp run(["otlp-index-page", directory, workspace, id | cursor]) when length(cursor) <= 1 do
+    with {:ok, store} <- Store.open(directory, workspace) do
+      OtlpIndex.page(store, id, List.first(cursor))
+    end
+  end
+
+  defp run(["otlp-index-reader", directory, workspace, id]) do
+    with {:ok, store} <- Store.open(directory, workspace), do: OtlpIndex.read_pages(store, id)
   end
 
   defp run(["index", directory, workspace, id]) do
