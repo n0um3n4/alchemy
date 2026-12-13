@@ -76,3 +76,32 @@ fn cancel_during_expansion() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     Ok(())
 }
+
+#[test]
+#[ignore = "stopped by the disposable publication crash drill"]
+fn pause_before_verdict_commit() -> Result<(), String> {
+    use std::io::Write;
+
+    let state = env::var_os("ALCHEMY_PARADOX_RESTART_STATE")
+        .map(PathBuf::from)
+        .ok_or("missing publication state directory")?;
+    let paradox = Paradox::open(&state, "lab").map_err(|error| format!("{error:?}"))?;
+    let polls = Cell::new(0);
+    let cancelled = || {
+        polls.set(polls.get() + 1);
+        // The third poll is after the verdict, timing, and charges were inserted.
+        if polls.get() == 3 {
+            println!("verdict_transaction_staged");
+            let _ = std::io::stdout().flush();
+            loop {
+                thread::park();
+            }
+        }
+        false
+    };
+    let args = JsonObject::from_iter([("history_id".into(), json!("history_reservation_0"))]);
+    let result = paradox.dispatch("paradox_check", args, &"0".repeat(64), &cancelled);
+    Err(format!(
+        "publication returned before the drill stopped it: {result:?}"
+    ))
+}

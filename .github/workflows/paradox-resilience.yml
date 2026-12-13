@@ -1,0 +1,57 @@
+name: Paradox soak and fuzzing
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  qualification:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.phase == 'soak' && 150 || 85 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [soak, history_parsers, verdict_transitions]
+    env:
+      PHASE: ${{ matrix.phase }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the pinned checker and test workloads
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal --component rustfmt,clippy
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements-dev.txt
+          cargo build --locked --release -p paradox
+          cargo test --locked --release -p paradox --no-run
+          cargo test --locked --release -p alchemy-contracts --test register_oracle --no-run
+          mkdir -p dist
+          jq -n --arg source "$GITHUB_SHA" --arg executable "$(sha256sum target/release/paradox | cut -d' ' -f1)" \
+            '{source_commit: $source, build_sha256: $executable}' > "dist/par-3-$PHASE-identity.json"
+      - name: Soak four slots and stop a staged verdict transaction
+        if: matrix.phase == 'soak'
+        run: |
+          sudo -n systemd-run --quiet --wait --pipe --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
+            --property=MemoryMax=8G --property=MemorySwapMax=0 --property=PrivateNetwork=yes \
+            /usr/bin/env PATH="$PATH" LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 \
+            "$GITHUB_WORKSPACE/.venv/bin/python" scripts/test_paradox_soak.py --scratch "$RUNNER_TEMP"
+      - name: Exercise one measured CPU hour
+        if: matrix.phase != 'soak'
+        run: |
+          sudo -n systemd-run --quiet --wait --pipe --collect \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
+            --property=MemoryMax=8G --property=MemorySwapMax=0 --property=PrivateNetwork=yes \
+            /usr/bin/env PATH="$PATH" LC_ALL=C.UTF-8 ALCHEMY_PARADOX_FUZZ_SECONDS=3600 \
+            "ALCHEMY_PARADOX_FUZZ_OUTPUT=$GITHUB_WORKSPACE/dist/par-3-$PHASE.json" \
+            cargo test --locked --offline --release -p alchemy-contracts --test register_oracle \
+              "qualification::fuzz_$PHASE" -- --ignored --exact --nocapture
+      - name: Archive observations and reduced counterexamples
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: paradox-resilience-${{ matrix.phase }}
+          path: dist/par-3-${{ matrix.phase }}*
+          retention-days: 30

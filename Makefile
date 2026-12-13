@@ -133,6 +133,23 @@ bench-paradox-qualification: ## Measure the Paradox capacity, verdicts and cance
 	cargo test --locked --release -p paradox --no-run
 	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/bench_paradox_qualification.py $(PARADOX_QUALIFICATION_FLAGS)
 
+.PHONY: test-paradox-soak fuzz-paradox
+test-paradox-soak: ## Exercise two hours of checking and cancellation plus an interrupted verdict commit
+	cargo build --locked --release -p paradox
+	cargo test --locked --release -p paradox --no-run
+	$(BBX_NETWORK_SANDBOX) $(PYTHON) scripts/test_paradox_soak.py $(PARADOX_SOAK_FLAGS)
+
+PARADOX_FUZZ_SECONDS ?= 3600
+fuzz-paradox: ## Exercise history parsing and verdict transitions for measured CPU time
+	cargo test --locked --release -p alchemy-contracts --test register_oracle --no-run
+	mkdir -p dist
+	@for phase in history_parsers verdict_transitions; do \
+		ALCHEMY_PARADOX_FUZZ_SECONDS=$(PARADOX_FUZZ_SECONDS) \
+		ALCHEMY_PARADOX_FUZZ_OUTPUT="$(CURDIR)/dist/par-3-$$phase.json" \
+		cargo test --locked --offline --release -p alchemy-contracts --test register_oracle \
+			"qualification::fuzz_$$phase" -- --ignored --exact --nocapture || exit $$?; \
+	done
+
 .PHONY: test-paradox-shadow
 test-paradox-shadow: ## Shadow the optimized checker and rehearse rollback against the built beta
 	cargo build --locked --release -p paradox

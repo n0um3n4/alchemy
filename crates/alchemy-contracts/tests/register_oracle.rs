@@ -4,6 +4,9 @@ use std::time::Duration;
 use alchemy_contracts::{RegisterError, RegisterLimits, check_register_history_envelope};
 use serde_json::{Value, json};
 
+#[path = "register_oracle/qualification.rs"]
+mod qualification;
+
 #[derive(Clone, Copy)]
 enum Call {
     Read(i32),
