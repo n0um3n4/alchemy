@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from hashlib import file_digest, sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -53,8 +54,11 @@ def build_fault(destination):
     )
     rule.write_text(faulty, encoding="utf8")
     shutil.copytree(ROOT / "elixir/blackbox/deps", project / "deps")
+    tools = destination / "rebar"
+    tools.mkdir(mode=0o700)
+    environment = {**os.environ, "REBAR_GLOBAL_CONFIG_DIR": str(tools), "REBAR_CACHE_DIR": str(tools / "cache")}
     for args in (["compile", "--warnings-as-errors"], ["escript.build"]):
-        built = subprocess.run(["mix", *args], cwd=project, capture_output=True, timeout=120)
+        built = subprocess.run(["mix", *args], cwd=project, env=environment, capture_output=True, timeout=120)
         if built.returncode:
             diagnostics = (built.stderr + built.stdout).decode(errors="replace")[-2048:]
             raise RuntimeError(f"Disposable rule build failed during {args[0]}\n{diagnostics}")
