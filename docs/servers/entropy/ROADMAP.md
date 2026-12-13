@@ -45,8 +45,9 @@ Enter with ENT-1 complete. Deliver a beta for M3 with two independent sources of
 
 Enter after M4. At the M4 integration test, change the synthetic inventory store and use its report to suggest a reviewed ACKcident scenario. Test the same diff with the mapping absent. Preserve mandatory tests in both cases.
 
-- [ ] **ENT-3.1** As a suite operator, I can predict analysis cost.
+- [x] **ENT-3.1** As a suite operator, I can predict analysis cost.
   - **Acceptance** · On four dedicated Linux CPU cores, 8 GiB RAM and local SSD, scan a published 50 MiB fixture of 5,000 source files, 10,000 modules and 40,000 resolved edges. Across 30 independent cold-index runs, target p95 ≤ 15 s and peak RSS ≤ 1 GiB. Across 100 warm queries affecting ≤ 200 nodes, target p95 ≤ 250 ms. Archive fixture digest, timings, build identity and OS cache policy.
+  - The hosted reference run measured 4.51 s cold p95, 89,848 KiB peak RSS and 149.5 ms warm p95. Every warm query affected 98 modules. [Fixture and measurements](../../../servers/entropy/README.md#qualification-workload)
 - [ ] **ENT-3.2** As an operator, I can contain expensive and malformed inputs.
   - **Acceptance** · Run four concurrent requests for 60 minutes against a mixed corpus. Bound queue depth and memory, cancel a large traversal within two seconds, and reject excess work. Fuzz parsers and diff handling for one hour each. Preserve minimized failures and require zero unresolved crashes or hangs.
 - [ ] **ENT-3.3** As a release engineer, I can recover from a bad parser release.

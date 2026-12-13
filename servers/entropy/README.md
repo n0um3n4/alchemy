@@ -78,3 +78,9 @@ The `entropy_static_v3` policy starts at one per named function. For Rust it add
 The importer rereads and hashes bounded files, then reuses parsed structure where the path and digest match. It resolves edges against the current module set, including when an unchanged source references a deleted module. Cache data stays in the sealed workspace record. An earlier generation or an oversized cache triggers fresh parsing within the existing record limit.
 
 Publication takes an exclusive workspace lock. A concurrent writer receives a retryable busy code. Readers can continue to use sealed generations, and the next writer discards an interrupted staging file. Existing records remain readable without migration. Stop writers before rolling back the executable and retain the sealed generations. `make test-entropy` compares 100 synthetic commits and records the results in `dist/ent-2-incremental.json`.
+
+## Qualification workload
+
+`make bench-entropy-qualification` generates a 50 MiB synthetic tree with 5,000 Elixir files, 10,000 modules and 40,000 explicit edges. It creates 30 independent sealed stores and requests eviction of the source file pages before each cold index. The warm phase rotates between two registered diffs, each with two changed modules and 98 affected modules. It verifies all 100 persisted reports.
+
+The reference runner used four vCPUs, local ext4 storage and an 8 GiB cgroup with swap disabled. At source `3e35f8a`, Entropy measured a 4.51 s cold p95, 89,848 KiB peak RSS and a 149.5 ms warm p95. The binary SHA-256 was `eae23c213791fc89011b92bb8c05be81fa3438f00841627854b257020bc171fb`. The fixture digest was `94ad1c756b371374387b0bc8fec548421651b385b014e947d45fd604ff901666`, and the raw report SHA-256 was `1f674dfab13413b31dcd36c8abb76a1ac56f5a76b36785b23a4cf00aec0c26e0`. [Reference run and archived fixture](https://github.com/n0um3n4/alchemy/actions/runs/49058443815)
