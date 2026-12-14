@@ -22,6 +22,16 @@ python3 scripts/package_candidates.py verify candidates
 
 The manifest pins archive digests, member digests, the source commit and compatible MCP and artifact revisions. The inventory records the locked Rust and Hex dependencies resolved for the package build. Each package lists its host prerequisites. Keep the process state outside the unpacked archive so removal preserves evidence.
 
+Download the `integration-evidence` artifact from the push CI run for the same source commit to replay the provenance controls.
+
+```sh
+gh run download "$ci_run" -R n0um3n4/alchemy -n integration-evidence -D ci-evidence
+python3 scripts/check_candidate_provenance.py \
+  candidates ci-evidence/m4-manifest.json "$candidate_commit"
+```
+
+The script downloads both public attestations and the trusted roots before running verification in a network namespace. It verifies each manifest under its own workflow policy, then applies the packaging policy to the signed integration manifest. It also checks a mismatched source commit, a changed candidate manifest, and one changed byte in each archive. The changed files exist only in a temporary directory. [Offline attestation verification](https://cli.github.com/manual/gh_attestation_verify)
+
 Use the same verified packages to repeat installation on the legacy MCP revision. Each server gets a fresh PID and network namespace, and the report records the selected protocol and package digest.
 
 ```sh
