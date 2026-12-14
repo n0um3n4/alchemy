@@ -89,6 +89,8 @@ The suite checks exercise both MCP revisions, scoped artifact reads, redacted fi
 
 The follow-up delegation replay used the M4 manifest from the five-package integration run above and matched the Blackbox and Synapse executable digests against that manifest. Its report `dist/m5-role-review-b93e969/delegation.json` has SHA-256 `47927b8206f3d427b12e69463e8fefcfbae36689a484079771963f7eed84386c`.
 
+Ten fresh installations from the attested archives exercised workspace isolation on both MCP revisions. Synapse also exercised actor isolation within one workspace. The 12 pairs of out-of-scope and missing references returned matching unavailable errors and diagnostics apart from correlation IDs. The ten malformed requests were rejected, and the exported reports had zero synthetic marker matches. The report index `dist/m5-package-isolation-b93e969/index.json` binds the results to the archive digests and has SHA-256 `0cc6c9f0a7e32b1bfbe3795a526aa1c3166886e058a4cdf2f1f53c8a09add4b9`. [Installation replay](../operations/candidate-packages.md)
+
 ## Recovery and rollback
 
 The shared drill filled isolated 2 MiB product storage and a 96 MiB PostgreSQL volume, verified a failed write left the previous evidence intact, and retried after freeing the space. All five servers recovered in at most 371 ms. Entropy additionally rejected a checksum-damaged index and restored the verified copy. The hosted report SHA-256 is `23f9f5e083811bc5bb96ab7f5244a9dcf3b0b5e7c93c82655cd54057e066ea3c`. [Hosted storage recovery](https://github.com/n0um3n4/alchemy/actions/runs/49074208173)

@@ -42,6 +42,8 @@ for product in ackcident paradox blackbox entropy synapse; do
 done
 ```
 
+Both installation checks compare the error for an existing reference from another workspace with the error for an absent reference. Synapse also checks a different actor in the same workspace. The checks verify the matching diagnostics and discard the synthetic marker from the exported input frame.
+
 The `candidate-advisories` artifact contains the OSV results for the dependency versions in those archives. Run `python3 scripts/check_candidate_advisories.py candidates` to repeat the scan. It sends public package identifiers and versions to OSV and records the manifest digest, query time and returned advisories. [OSV batch API](https://google.github.io/osv.dev/post-v1-querybatch/)
 
 Check the effective ACKcident and Synapse roles from the verified archives with PostgreSQL 18 tools.

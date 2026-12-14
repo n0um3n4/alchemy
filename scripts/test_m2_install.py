@@ -38,6 +38,7 @@ SOURCES = {
     "synapse": ("elixir/synapse/synapse",),
 }
 FIXTURES = ROOT / "examples/duplication"
+SYNTHETIC_MARKER = "synthetic_m5_reference_marker"
 
 
 def host_command(cwd, env, *args):
@@ -89,6 +90,25 @@ def unpack(product, cwd, packages):
     return prefix, binaries, installed, manifest["packages"][product]["sha256"]
 
 
+async def check_reference_denial(command, cwd, env, version, tools, tool, arguments):
+    field, = arguments
+    failures = []
+    async with start_probe(command, cwd, env=env) as probe:
+        meta = await initialize_tools(probe, version, tools)
+        for request_id, reference in enumerate((arguments[field], SYNTHETIC_MARKER), start=4):
+            response = await probe.request(request_id, "tools/call", {
+                **meta, "name": tool, "arguments": {field: reference},
+            })
+            await check_tool_failure(probe, response, "unavailable_reference", "resolve_reference")
+            assert reference not in json.dumps(response), response
+            body = response["result"]["structuredContent"].copy()
+            del body["correlation_id"]
+            failures.append(body)
+        assert await probe.finish() == (b"", b"") and probe.process.returncode == 0
+    assert failures[0] == failures[1], failures
+    return {"tool": tool, "rejected_references": len(failures), "matched_error": failures[0]}
+
+
 async def verify(product, packages=None, *, protocol_version=None):
     assert os.getpid() == 1, "run the install check in its own PID namespace"
     version = MODERN if protocol_version is None else protocol_version
@@ -109,6 +129,7 @@ async def verify(product, packages=None, *, protocol_version=None):
         env = {"PATH": f"{binary.parent}:{os.defpath}", "LC_ALL": "C.UTF-8"}
         db = None
         command = [binary, "stdio", state, "lab"]
+        other_workspace = [binary, "stdio", state, "elsewhere"]
 
         if product in ("ackcident", "synapse", "blackbox"):
             escript = shutil.which("escript")
@@ -120,6 +141,7 @@ async def verify(product, packages=None, *, protocol_version=None):
             lab = prefix if prefix is not None else LAB
             db.sql((lab / "priv/lab.sql").read_text())
             command += ["--lab", binaries[1], db.socket]
+            other_workspace += ["--lab", binaries[1], db.socket]
             tool, args, expected = "ackcident_run", {
                 "scenario": "no_fault", "variant": "naive", "seed": 1, "request_key": "install_smoke",
             }, {"state": "admitted"}
@@ -130,6 +152,7 @@ async def verify(product, packages=None, *, protocol_version=None):
             else:
                 db.sql((prefix / "priv/submissions.sql").read_text())
             command = setup_command(binary, db, "lab")
+            other_workspace = setup_command(binary, db, "elsewhere")
             tool, args, expected = "synapse_submit", {
                 "profile": "inventory_summary", "input_id": "inventory_baseline",
                 "request_key": "install_smoke",
@@ -141,9 +164,14 @@ async def verify(product, packages=None, *, protocol_version=None):
         async with start_probe(command, cwd, env=env) as wire:
             meta = await initialize_tools(wire, version, tools)
             error = await wire.request(4, "tools/call", {
-                **meta, "name": tool, "arguments": {**args, "unexpected": True},
+                **meta, "name": tool, "arguments": {**args, "unexpected": SYNTHETIC_MARKER},
             })
             await check_tool_failure(wire, error, "invalid_input", "correct_request")
+            assert SYNTHETIC_MARKER not in json.dumps(error), error
+            for event in wire.events:
+                if SYNTHETIC_MARKER in event.get("text", ""):
+                    assert event["stream"] == "stdin", event
+                    del event["text"]
             response = await wire.request(5, "tools/call", {**meta, "name": tool, "arguments": args})
             assert response["result"]["isError"] is False, response
             value = response["result"]["structuredContent"]
@@ -164,6 +192,17 @@ async def verify(product, packages=None, *, protocol_version=None):
                 explanation = proof["result"]["structuredContent"]
                 assert proof["result"]["isError"] is False and explanation["witness_op_ids"] == ["op_1", "op_2"]
             assert await wire.finish() == (b"", b"") and wire.process.returncode == 0
+
+        reference_tool, reference_args = tool, args
+        if product in ("ackcident", "synapse"):
+            reference_tool, reference_args = f"{product}_status", {"run_id": value["run_id"]}
+        authority = {"workspace": await check_reference_denial(
+            other_workspace, cwd, env, version, tools, reference_tool, reference_args,
+        )}
+        if product == "synapse":
+            authority["actor"] = await check_reference_denial(
+                setup_command(binary, db, "lab", "other"), cwd, env, version, tools, reference_tool, reference_args,
+            )
 
         if product == "entropy":
             saved = subprocess.check_output(
@@ -186,7 +225,7 @@ async def verify(product, packages=None, *, protocol_version=None):
             uninstall = {"package_removed": True, "owned_state_preserved": True, "retained_files": len(before)}
 
     return {"product": product, "protocol_version": version, "installed_sha256": installed,
-            "package_sha256": package_sha256, "uninstall": uninstall,
+            "package_sha256": package_sha256, "uninstall": uninstall, "authority": authority,
             "tool": tool, "result": value, "terminal": terminal, "exit_code": 0,
             "seconds": round(monotonic() - started, 3), "wire": wire.events}
 
@@ -201,4 +240,4 @@ if __name__ == "__main__":
     report = asyncio.run(verify(args.product, args.packages, protocol_version=args.protocol_version))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
-    print(f"{args.product}: independent install, discovery, useful call, rejection and clean EOF passed")
+    print(f"{args.product}: independent install, discovery, authorized call, scope checks and clean EOF passed")
