@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PRODUCTS = {"ackcident", "paradox", "entropy"}
 ELIXIR_PRODUCTS = {"ackcident", "blackbox", "synapse"}
+SYNAPSE_MIGRATIONS = ("leases.sql", "effects.sql", "diagnostics.sql")
 PRODUCT_FILES = {
     "ackcident": {
         "bin/ackcident": "target/release/ackcident",
@@ -34,7 +35,7 @@ PRODUCT_FILES = {
     "synapse": {
         "bin/synapse": "elixir/synapse/synapse",
         **{f"priv/{file}": f"elixir/synapse/priv/{file}" for file in (
-            "submissions.sql", "leases.sql", "effects.sql", "diagnostics.sql", "local_model.py",
+            "submissions.sql", *SYNAPSE_MIGRATIONS, "local_model.py",
         )},
     },
 }

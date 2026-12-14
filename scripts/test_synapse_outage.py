@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from disposable_postgres import prepared_postgres, running_postgres
-from package_candidates import MANIFEST, check_package, checksum, package_manifest
+from package_candidates import MANIFEST, SYNAPSE_MIGRATIONS, check_package, checksum, package_manifest
 from test_m4_compat import commit
 from test_synapse import (EXECUTABLE, INPUTS, LEGACY, MODERN, PROJECT, ROOT, SUBMISSION, TOOLS,
                           call, check_tool_failure, initialize_tools, poll, read_result, start_probe)
@@ -20,7 +20,6 @@ from test_synapse_leases import hold, install_barrier, snapshot, until, waiting,
 SCOPE = "synapse_outage"
 OUTAGE_SECONDS = 60
 EXPECTED = [{"role": "count", "value": 2}, {"role": "discrepancy", "value": 1}]
-MIGRATIONS = ("leases.sql", "effects.sql", "diagnostics.sql")
 
 
 def command(executable, mode, cluster):
@@ -194,7 +193,7 @@ async def main(beta, packages, output):
             report["postgresql"] = cluster.sql("SHOW server_version;", read_only=True)
             old_id, original = await baseline_run(cluster, cwd, baseline, old)
             report["migration_sha256"] = {}
-            for name in MIGRATIONS:
+            for name in SYNAPSE_MIGRATIONS:
                 migration = (migrations / name).read_bytes()
                 cluster.sql(migration.decode())
                 report["migration_sha256"][name] = sha256(migration).hexdigest()

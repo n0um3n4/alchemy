@@ -1,12 +1,15 @@
 """Check effective PostgreSQL grants from verified candidate packages in a disposable lab."""
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 
 from disposable_postgres import disposable_postgres
-from package_candidates import MANIFEST, check_package, checksum, package_manifest
+from package_candidates import (MANIFEST, REVISION, ROOT, SYNAPSE_MIGRATIONS, check_package, checksum,
+                                package_manifest)
 
 
 SCHEMAS = {"ackcident": "priv/lab.sql", "synapse": "priv/submissions.sql"}
@@ -84,28 +87,50 @@ FROM pg_roles r WHERE r.rolname = :'role';
 """
 
 
-def main(packages, output):
-    manifest = package_manifest(packages)
-    report = {"source_commit": manifest["source_commit"], "manifest_sha256": checksum(packages / MANIFEST),
-              "packages": {}, "roles": {}}
-    with TemporaryDirectory(prefix="alchemy-role-audit-") as directory, disposable_postgres() as cluster:
-        for product, schema in SCHEMAS.items():
-            installed = Path(directory) / product
-            check_package(packages, manifest, product, installed)
-            cluster.sql((installed / schema).read_text(encoding="utf8"))
-            package = manifest["packages"][product]
-            report["packages"][product] = {"archive_sha256": package["sha256"],
-                                            "schema_sha256": package["members"][schema]["sha256"]}
-        report["postgresql"] = cluster.sql("SHOW server_version;", read_only=True)
-        report["socket_only"] = cluster.sql("SHOW listen_addresses;", read_only=True) == ""
+def audit(ackcident_schema, synapse_schemas):
+    roles = {}
+    with disposable_postgres() as cluster:
+        cluster.sql(ackcident_schema)
+        for schema in synapse_schemas:
+            cluster.sql(schema)
+        postgresql = cluster.sql("SHOW server_version;", read_only=True)
+        socket_only = cluster.sql("SHOW listen_addresses;", read_only=True) == ""
         for role, tables in TABLE_GRANTS.items():
             actual = json.loads(cluster.sql(ACCESS, variables=(("role", role),), read_only=True))
             expected = {"login": True, "administrative_role": False, "database_create": False,
                         "ackcident_lab_usage": role.startswith("ackcident_"),
                         "schema_create": [], "member_of": [], "owned_tables": [], "can_grant": False,
                         "tables": tables, "columns": COLUMN_GRANTS.get(role, [])}
-            report["roles"][role] = {"expected": expected, "observed": actual, "passed": actual == expected}
-    report["passed"] = report["socket_only"] and all(role["passed"] for role in report["roles"].values())
+            roles[role] = {"expected": expected, "observed": actual, "passed": actual == expected}
+    return {"roles": roles, "postgresql": postgresql, "socket_only": socket_only,
+            "passed": socket_only and all(role["passed"] for role in roles.values())}
+
+
+def main(packages, output, synapse_baseline=None):
+    manifest = package_manifest(packages)
+    report = {"source_commit": manifest["source_commit"], "manifest_sha256": checksum(packages / MANIFEST),
+              "packages": {}, "roles": {}}
+    with TemporaryDirectory(prefix="alchemy-role-audit-") as directory:
+        staging = Path(directory)
+        for product, schema in SCHEMAS.items():
+            check_package(packages, manifest, product, staging / product)
+            package = manifest["packages"][product]
+            report["packages"][product] = {"archive_sha256": package["sha256"],
+                                            "schema_sha256": package["members"][schema]["sha256"]}
+        ackcident_schema = (staging / "ackcident" / SCHEMAS["ackcident"]).read_text(encoding="utf8")
+        synapse_schema = (staging / "synapse" / SCHEMAS["synapse"]).read_text(encoding="utf8")
+        report.update(audit(ackcident_schema, [synapse_schema]))
+        if synapse_baseline is not None:
+            source = subprocess.check_output(
+                ["git", "show", f"{synapse_baseline}:elixir/synapse/{SCHEMAS['synapse']}"], cwd=ROOT, timeout=15,
+            )
+            migrations = {name: (staging / "synapse/priv" / name).read_bytes() for name in SYNAPSE_MIGRATIONS}
+            upgrade = audit(ackcident_schema, [source.decode(), *(body.decode() for body in migrations.values())])
+            report["synapse_upgrade"] = {
+                "baseline_commit": synapse_baseline, "baseline_schema_sha256": sha256(source).hexdigest(),
+                "migration_sha256": {name: sha256(body).hexdigest() for name, body in migrations.items()}, **upgrade,
+            }
+            report["passed"] = report["passed"] and upgrade["passed"]
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     if not report["passed"]:
@@ -116,6 +141,9 @@ def main(packages, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("packages", type=Path, help="directory of the attested candidate archives")
+    parser.add_argument("--synapse-baseline", help="full frozen beta commit to audit after applying the migrations")
     parser.add_argument("--output", type=Path, default=Path("dist/m5-database-roles.json"))
     args = parser.parse_args()
-    main(args.packages, args.output)
+    if args.synapse_baseline is not None and not REVISION.fullmatch(args.synapse_baseline):
+        parser.error("--synapse-baseline requires a full source commit")
+    main(args.packages, args.output, args.synapse_baseline)

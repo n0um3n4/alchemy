@@ -81,6 +81,8 @@ The five packaged SBOMs include all versions resolved by the combined Rust relea
 
 The packaged PostgreSQL schemas granted the ACKcident observer read access to five lab tables. The worker could insert into four tables and update only the attempt and acknowledgement columns. The Synapse worker had the recorded read and write permissions on its queue tables. Each product role lacked access to the other product's tables. The audit observed no role memberships, table ownership, schema creation privileges, or grant options. Disposable controls detected an added column grant and an added grant option. The PostgreSQL 18.1 report `dist/m5-role-review-b93e969/database-roles.json` has SHA-256 `01c5f74e40076f9a910c7cde4272d19c9363436708111636e349ecedc15bf250`. [Audit replay](../operations/candidate-packages.md)
 
+Applying the attested Synapse migrations to the frozen beta schema produced the same effective grants as a clean candidate install for all three lab roles. The migration control detected an added update grant on the Synapse event table. The upgrade report `dist/m5-upgrade-roles-b93e969/upgrade.json` binds the baseline and migration digests and has SHA-256 `ef657eee28b051bf1906b25901b7611b98f6844e9ab581352c7c514fe54e0320`. [Upgrade audit replay](../operations/candidate-packages.md)
+
 The 2026-12-13 23:44 UTC OSV replay checked the same 108 package versions and reported zero matches. Its report `dist/m5-role-review-b93e969/candidate-advisories.json` has SHA-256 `0aeaf6fff752a5dd1074047818580c7e131f62436978502f6cd02d98f9be2685`. [Advisory scan replay](../operations/candidate-packages.md)
 
 The follow-up RustSec scan used advisory database revision `9af89d8dc6de67777f9d58b78106c8add835ea2b` and reported zero findings for the candidate lockfile. The redacted Gitleaks replay scanned the 212 commits reachable from the candidate and exited successfully. The review bundle includes the RustSec report and the Gitleaks scan metadata.
@@ -116,5 +118,7 @@ The following recovery replays use the verified `b93e969` archives. Each tested 
 | Blackbox | Detected the false finding and restored both sealed cases on both MCP revisions in 2,941 ms. | `02f111bd493768ac4961e524b3e7451276f8beefd3bba9bc4febaf3cf8a42783` |
 | Entropy | Quarantined the parser generation and restored the verified reference report in 8,438 ms. | `f534029ee0aa7defdbb57a8f561b00a5bc99c476b6e3e3c9647b58ba214587fe` |
 | Synapse | Restored PostgreSQL after 60,047 ms. The queue drained in 849 ms with one durable effect. The prior build reconciled all five accepted keys on both MCP revisions in 4,381 ms. | `9ac485d1f584d4ba02b3f72be208c6acfb61b5868e1d5facd4866c507e6e5d87` |
+
+The repeat Synapse outage drill used the same baseline and migration digests as the role audit. After a 60,060 ms outage it preserved one durable effect and reconciled all five keys during rollback in 3,813 ms. The report `dist/m5-upgrade-roles-b93e969/outage-replay.json` has SHA-256 `88f0b43669342023a46933a1f645151040d662c86e7ab3f454a0c765fad35ef5`.
 
 M5.3 still needs a named owner for each response and review against the frozen build set. ACK-3.3 needs an independent review of the candidate, prior package and withdrawal transcript.

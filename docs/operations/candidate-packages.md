@@ -55,6 +55,8 @@ unshare --user --map-current-user --net --pid --fork --mount-proc --kill-child \
 
 The audit loads both packaged schemas into a disposable, socket-only PostgreSQL instance. It records table and column permissions, role membership, ownership, schema creation privileges, and grant options. The report includes the manifest, archive, and schema digests. [PostgreSQL privilege inquiry functions](https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
 
+Pass `--synapse-baseline "$beta_commit"` to audit the upgrade as well. The script reads the frozen beta schema, applies the three migrations from the verified package in a second disposable instance, and checks the resulting roles against the same policy. The report includes the baseline and migration digests. [Frozen beta source](../engineering/m4-evidence.md#mixed-releases)
+
 Exercise full-volume recovery against the same verified archives on a Linux test host with unprivileged namespaces, the pinned runtime and PostgreSQL tools.
 
 ```sh
