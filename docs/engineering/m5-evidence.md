@@ -67,6 +67,8 @@ The follow-up host check measured 17.89 GiB available against the four-guest run
 
 ## Dependency, isolation and packaging checks
 
+The candidate security assessment ties the authority boundaries to the exact package, isolation, privilege and provenance evidence for independent review. [Candidate security assessment](m5-security-assessment.md)
+
 The package set at `b93e969c95e491d7f59434afb0ef2c1a8a77bdbcd690c57f5c98affc010a310e` includes both stdio transport fixes. Verification matched the GitHub workflow identity and pinned source with manifest SHA-256 `394c96595f22ac9ce0d9e33dab1a78dd965d21b5a644e437939b72bc6bca0933`. Five modern MCP installation trials ran in GitHub Actions and five legacy trials ran in fresh local namespaces against the same archives. Every trial discovered and called a tool, rejected an unexpected argument, exited cleanly and preserved owned evidence during uninstall. [Attested packages and hosted installation evidence](https://github.com/n0um3n4/alchemy/actions/runs/49084435071)
 
 The provenance trial verified the package manifest and the CI integration manifest from the same frozen commit under their respective workflow identities. The packaging policy rejected the CI signature, a mismatched source commit and a modified copy of the candidate manifest. Package verification rejected the modified copy of each of the five archives by digest. The report `dist/m5-provenance-b93e969/verification.json` has SHA-256 `335eea5e5ac4e27a7122399ef22e6933fdccd778b33e52cb31a9693bc1b7122a`. [Hosted integration attestation](https://github.com/n0um3n4/alchemy/actions/runs/49084435705) · [Provenance replay](../operations/candidate-packages.md)
