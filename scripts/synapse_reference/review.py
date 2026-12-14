@@ -1,0 +1,99 @@
+"""Recalculate the Synapse reference criteria from archived trial measurements."""
+
+import argparse
+from hashlib import sha256
+import json
+from math import isfinite
+from pathlib import Path
+
+from run import REFERENCE, capacity
+
+from package_candidates import MANIFEST, checksum, encoded, require, verify
+
+
+def network_peak(report):
+    initial = report["initial_network"]
+    nodes = report["worker_nodes"]
+    require(len(initial) == 3 and len(nodes) == 4 and initial.keys() <= nodes.keys(),
+            "Expected three original workers and one replacement")
+    require(report["outage"]["owner"] in initial, "The outage must stop an original worker")
+    for owner, worker in initial.items():
+        require(worker["ping_ms"] == nodes[owner]["ping_ms"], "The original round-trip samples changed")
+    for worker in nodes.values():
+        samples = worker["ping_ms"]
+        require(len(samples) == 24 and all(isfinite(sample) and sample >= 0 for sample in samples),
+                "Expected 24 recorded round trips per worker")
+        require(0 < worker["peak_rss_kib"] < 4 * 1024**2, "Invalid worker memory measurement")
+    return max(max(worker["ping_ms"]) for worker in nodes.values())
+
+
+def review_trial(path, identity):
+    raw = path.read_bytes()
+    report = json.loads(raw)
+    require(all(report.get(key) == value for key, value in identity.items()),
+            "The trial does not match the candidate manifest, executable and schema")
+    require(report["mode"] == "reference" and report["warmup_seconds"] == REFERENCE.warmup
+            and report["seconds"] == REFERENCE.seconds and report["rate_per_second"] == capacity.RATE,
+            "Expected the full Synapse reference workload")
+    result = {"file": str(path), "sha256": sha256(raw).hexdigest()}
+    if "failure" in report:
+        require(report["passed"] is False, "An incomplete trial cannot have passed")
+        return {**result, "status": "incomplete", "failure_kind": report["failure"]["kind"]}
+
+    workers = report["workers"]
+    database = report["postgresql"]
+    require((workers["vcpus"], workers["ram_mib"], workers["slots"]) == (2, 4096, 8)
+            and len(workers["cpu_pairs"]) == 3 and (database["vcpus"], database["ram_mib"]) == (4, 8192),
+            "The reported guest topology differs from the reference workload")
+
+    submissions = report["submissions"]
+    warmup = REFERENCE.warmup * capacity.RATE
+    require(len(submissions) == warmup + REFERENCE.seconds * capacity.RATE
+            and len({sample["request_key"] for sample in submissions}) == len(submissions)
+            and sum(sample["warmup"] for sample in submissions) == warmup, "Incomplete submission samples")
+    summary, histograms, dispatches = (report[key] for key in ("summary", "histograms", "dispatches"))
+    recorded_recoveries = report["outage"]["recoveries_ms"]
+    capacity.verify(report)
+    require(report["summary"] == summary and encoded(report["histograms"]) == encoded(histograms)
+            and report["dispatches"] == dispatches and report["outage"]["recoveries_ms"] == recorded_recoveries,
+            "The stored results differ from the recomputed ledger and timing results")
+    peak = network_peak(report)
+    network_passed = peak < 2.0
+    require(report["scheduler_targets_met"] is True and report["network_target_met"] is network_passed
+            and report["passed"] is network_passed, "The recorded outcome differs from the measured criteria")
+    return {**result, "status": "passed" if network_passed else "network_limit_exceeded",
+            "workload_started_at_ms": report["workload_started_at_ms"], "lost_worker": report["outage"]["owner"],
+            "peak_round_trip_ms": peak, "summary": summary, "recovered_claims": len(recorded_recoveries)}
+
+
+def main(packages, reports):
+    if not __debug__:
+        raise SystemExit("The scheduler verifier requires Python assertions")
+    manifest = verify(packages)
+    members = manifest["packages"]["synapse"]["members"]
+    identity = {"source_commit": manifest["source_commit"], "manifest_sha256": checksum(packages / MANIFEST),
+                "build_sha256": members["bin/synapse"]["sha256"],
+                "schema_sha256": members["priv/submissions.sql"]["sha256"]}
+    results = []
+    independent_passes = set()
+    for path in reports:
+        try:
+            result = review_trial(path, identity)
+            if result["status"] == "passed":
+                trial = (result["workload_started_at_ms"], result["lost_worker"])
+                require(trial not in independent_passes, "This passing trial has already been counted")
+                independent_passes.add(trial)
+        except (AssertionError, KeyError, OSError, TypeError, ValueError) as error:
+            result = {"file": str(path), "status": "invalid", "diagnostic": str(error) or type(error).__name__}
+        results.append(result)
+    print(json.dumps({**identity, "trials": results, "passing_trials": len(independent_passes),
+                     "required_passing_trials": 3}, indent=2))
+    return 0 if len(independent_passes) >= 3 and all(item["status"] != "invalid" for item in results) else 1
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("packages", type=Path, help="directory of the verified candidate packages")
+    parser.add_argument("reports", type=Path, nargs="+", help="result.json files from the reference runner")
+    args = parser.parse_args()
+    raise SystemExit(main(args.packages, args.reports))

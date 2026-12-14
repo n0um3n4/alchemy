@@ -59,6 +59,8 @@ Two full trials with the paged observer reconciled every accepted run, including
 
 The reports live under `dist/syn-3-reference-b93e969-paged/`. Their SHA-256 digests are `b52f5d48a77f29e5b105778baa1da99c484ba81bef944838d98ba70d3919dc14` and `d3c9602f95351cf742d3da3a76ce82d36cfc752785156f2c0e861cf9907a9fdd` in trial order.
 
+The offline review recalculated the completion, recovery, timing and round-trip results from the archived measurements. It counted one passing trial and retained the network failure and earlier incomplete trial. The output `dist/m5-synapse-review-b93e969/recomputed.json` has SHA-256 `c481597eceb8786adc2bc327c43f5245b133541ecf43ae8c4b959cb7c331413f`. [Review command](../../elixir/synapse/README.md#four-guest-reference-workload)
+
 A 40-second calibration using round-robin scheduling for the disposable QEMU main threads measured a 2.44 ms warm-up round trip. The report `dist/syn-3-realtime-calibration-1/trial-1/result.json` has SHA-256 `23d24a32150185ceaac0ea96b3a9c95005c5f606d2f49808296cf6a3397fe62a`. The reference harness retains its default scheduler. SYN-3.2 needs three passing full trials on a pool that meets the network bound.
 
 The follow-up host check measured 17.89 GiB available against the four-guest runner's 22 GiB requirement. The repository reported zero registered self-hosted runners. [Reference runner requirements](../../elixir/synapse/README.md#four-guest-reference-workload)

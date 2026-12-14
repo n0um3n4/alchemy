@@ -69,6 +69,15 @@ python3 scripts/synapse_reference/run.py /path/to/verified-candidates \
 
 The runner starts three worker guests and a PostgreSQL guest on a private bridge, with temporary TLS identities for the worker and observer roles. It warms each fresh lab for two minutes, then sends 20 synthetic submissions per second for 30 minutes and stops one worker for one minute. Each trial directory records the executable and schema digests, submissions, recovered claims, latency histograms, queue age, retry counts, peak resident memory and round-trip samples. Use `--rehearsal` for one short trial to validate setup. The full reference requires three passing trials, including the 2 ms network limit. [Capacity criteria](../../docs/servers/synapse/RFC.md#capacity-and-release-rehearsal)
 
+To review archived full trials against the verified packages, replay their ledger and timing checks without starting any guests.
+
+```sh
+python3 scripts/synapse_reference/review.py /path/to/verified-candidates \
+  dist/syn-3-reference/trial-*/result.json
+```
+
+The review reports each trial separately and counts distinct passing runs. It exits nonzero for inconsistent evidence or when fewer than three trials pass.
+
 ## Synthetic destination timeouts
 
 To enable the lab effect profiles, place `--effects` before the input IDs on the frontend and its eligible workers. `inventory_deduplicated` uses a stable key for the count step and retries ambiguous timeouts at most twice. `inventory_unprotected` records the attempt before sending it and reports `needs_review` when its outcome is ambiguous. Read-only workers claim only profiles registered in their own configuration. The lab destination records its effect in a separate PostgreSQL transaction.
