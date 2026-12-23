@@ -97,6 +97,7 @@ test-ack-soak: build-ack-lab ## Run the two-hour controller recovery workload
 test-ack-control: build-ack-lab ## Exercise ACKcident cancellation and ownership recovery
 	cargo build --locked -p ackcident
 	$(PYTHON) scripts/test_ack_control.py --output dist/ack-2-control.json
+	$(PYTHON) scripts/test_ack_withdrawal_keys.py
 
 .PHONY: test-ack-limits
 test-ack-limits: ## Check the ACKcident burst, worker timeout, and recorder limits
