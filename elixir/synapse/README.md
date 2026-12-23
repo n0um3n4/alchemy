@@ -76,7 +76,11 @@ python3 scripts/synapse_reference/review.py /path/to/verified-candidates \
   dist/syn-3-reference/trial-*/result.json
 ```
 
-The review reports each trial separately and counts distinct passing runs. It exits nonzero for inconsistent evidence or when fewer than three trials pass.
+The reviewer checks every scheduled request key, warm-up flag, latency and outcome. Replies may arrive out of order. Each request must have either a unique run ID or a `busy` reply with backoff advice and its own correlation ID.
+
+The loss time excludes warm-up. The restart delay ends when the runner requests the replacement, before guest boot. The reviewer compares both offsets to the scheduled seconds, 600 and 60, and reports the measured milliseconds. Each completed trial must have fresh worker and run IDs. A changed filename or start timestamp cannot make a copy independent.
+
+Include the reports from earlier attempts when reviewing another batch against the same candidate. The reviewer retains incomplete trials and network failures in the output. It exits nonzero for inconsistent evidence or when fewer than three trials pass.
 
 ## Synthetic destination timeouts
 
