@@ -4,7 +4,35 @@ Each evidence bundle identifies its tested source and build. The suite qualifica
 
 ## Candidate review bundle
 
-The local draft at `dist/m5-review-b93e969/` contains a review record for each of the five attested packages and a suite report, `suite.json`. The records tie the package identities to the capacity, integration, recovery, installation and isolation results and retain the incomplete Synapse trials. The bundle includes 51 report files and the redacted ACKcident withdrawal transcript. [Candidate archives](https://github.com/n0um3n4/alchemy/actions/runs/49084435071)
+The current local draft at `dist/m5-review-b93e969-v2/` contains five product records, `suite.json`, 81 report files, the withdrawal transcript and the security assessment. It also retains the candidate, prior and excluded package sets with their public attestations and the separately attested hosted CI manifest. The local rebuild is comparison evidence only. Raw reports and attestations stay outside Git. Independent review is pending.
+
+From the repository root, check the inventory against this record and verify all 113 files before using the draft.
+
+```sh
+bundle=dist/m5-review-b93e969-v2
+candidate_commit=b93e969c95e491d7f59434afb0ef2c1a8a77bdbcd690c57f5c98affc010a310e
+(
+  cd "$bundle" || exit 1
+  printf '32a617e7150cc64956671c179299b0e97dda9a424fcfa96606fc178124f8f9e2  SHA256SUMS\n' | sha256sum --check || exit 1
+  sha256sum --check --quiet SHA256SUMS
+)
+```
+
+The suite report SHA-256 is `f7382d2c51a1b45eaaa51bd722d0f4088c1e9e8d81c63faa384965e281bce88b`. Follow the [offline verification procedure](../operations/candidate-packages.md) using a separately obtained trust root. The candidate and CI manifests passed verification with the network disabled. All five attestation checks and all five modified-archive controls agreed with the online replay. The offline report `reports/m5-provenance-b93e969/offline.json` has SHA-256 `5d33ad6c0a41599610a8b7e084efcc760ca8e5e114ca34434acbaffe7965d801`.
+
+The two historical sets also passed signature and archive verification. Use `packages/previous` for the ACKcident drill. Keep `packages/earlier` for investigation only. [Withdrawal results](../../planning/evidence/ack-3-withdrawal.md#older-controller-and-retry-checks)
+
+Replay the full Synapse trial records from this copy. The command reproduced the original measurements and returned status 1 with one pass, one incomplete trial and one network failure.
+
+```sh
+python3 scripts/synapse_reference/review.py "$bundle/packages/candidate" \
+  "$bundle"/reports/syn-3-reference-b93e969/trial-1/result.json \
+  "$bundle"/reports/syn-3-reference-b93e969-paged/trial-*/result.json
+```
+
+### Original draft
+
+The earlier draft at `dist/m5-review-b93e969/` contains a review record for each of the five attested packages and a suite report, `suite.json`. The records tie the package identities to the capacity, integration, recovery, installation and isolation results and retain the incomplete Synapse trials. The bundle includes 51 report files and the redacted ACKcident withdrawal transcript. [Candidate archives](https://github.com/n0um3n4/alchemy/actions/runs/49084435071)
 
 Run `sha256sum --check SHA256SUMS` from the bundle directory to verify all 59 entries. The inventory SHA-256 is `7510c1cfcdaff83289da83e0413ecc1a0c35554b31af012dfbad866771dc68cf` and the suite report SHA-256 is `a00a7c22c58fe9a64a8a03782de21095d24a16a9c294d769f18d6a1dbe397317`. Verify the candidate archives against the pinned workflow and source commit before reviewing their results. [Package verification](../operations/candidate-packages.md)
 
@@ -65,7 +93,7 @@ The follow-up review checked all 38,400 submissions per completed trial, includi
 
 A 40-second calibration using round-robin scheduling for the disposable QEMU main threads measured a 2.44 ms warm-up round trip. The report `dist/syn-3-realtime-calibration-1/trial-1/result.json` has SHA-256 `23d24a32150185ceaac0ea96b3a9c95005c5f606d2f49808296cf6a3397fe62a`. The reference harness retains its default scheduler. SYN-3.2 needs three passing full trials on a pool that meets the network bound.
 
-The follow-up host check measured 17.89 GiB available against the four-guest runner's 22 GiB requirement. The repository reported zero registered self-hosted runners. [Reference runner requirements](../../elixir/synapse/README.md#four-guest-reference-workload)
+The host check on 2026-12-23 UTC measured 14.84 GiB available against the four-guest runner's 22 GiB requirement. The repository reported zero registered self-hosted runners. [Reference runner requirements](../../elixir/synapse/README.md#four-guest-reference-workload)
 
 ## Dependency, isolation and packaging checks
 
@@ -122,6 +150,8 @@ The following recovery replays use the verified `b93e969` archives. Each tested 
 | Blackbox | Detected the false finding and restored both sealed cases on both MCP revisions in 2,941 ms. | `02f111bd493768ac4961e524b3e7451276f8beefd3bba9bc4febaf3cf8a42783` |
 | Entropy | Quarantined the parser generation and restored the verified reference report in 8,438 ms. | `f534029ee0aa7defdbb57a8f561b00a5bc99c476b6e3e3c9647b58ba214587fe` |
 | Synapse | Restored PostgreSQL after 60,047 ms. The queue drained in 849 ms with one durable effect. The prior build reconciled all five accepted keys on both MCP revisions in 4,381 ms. | `9ac485d1f584d4ba02b3f72be208c6acfb61b5868e1d5facd4866c507e6e5d87` |
+
+ACKcident's `b93e969` and `59e74df` packages share the same controller digest. The separate drill with the older `0853f4a` controller failed when OTP seed 15 remained active after 35,069 ms. Replaying that four-request batch between the candidate and `59e74df` preserved all four keys and effect counts in both directions. [Failure record and replay digests](../../planning/evidence/ack-3-withdrawal.md#older-controller-and-retry-checks)
 
 The repeat Synapse outage drill used the same baseline and migration digests as the role audit. After a 60,060 ms outage it preserved one durable effect and reconciled all five keys during rollback in 3,813 ms. The report `dist/m5-upgrade-roles-b93e969/outage-replay.json` has SHA-256 `88f0b43669342023a46933a1f645151040d662c86e7ab3f454a0c765fad35ef5`.
 
