@@ -1,6 +1,7 @@
 """Controls for the offline SYN-3.2 reviewer. No live workers are required."""
 
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 import sys
 import unittest
@@ -9,6 +10,45 @@ from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "scripts/synapse_reference"), *sys.path]):
     from scripts.synapse_reference import review
+
+
+class SubmissionReviewTest(unittest.TestCase):
+    def setUp(self):
+        self.workload = replace(review.REFERENCE, warmup=1, seconds=1)
+        rate = review.capacity.RATE
+        self.samples = [
+            {"request_key": f"scheduler_{i:05d}", "warmup": i < rate,
+             "submission_ms": 30, "send_delay_ms": 1.2, "run_id": f"run_{i}"}
+            for i in range(2 * rate)
+        ]
+        self.busy = self.samples[-1]
+        self.busy.pop("run_id")
+        self.busy["error"] = {"code": "busy", "retry": "backoff", "correlation_id": "wait"}
+
+    def test_responses_may_arrive_out_of_order(self):
+        review.check_submissions(self.samples[::-1], self.workload)
+
+    def test_swapped_phases_do_not_pass_by_total_count(self):
+        self.samples[0]["warmup"], self.busy["warmup"] = False, True
+        with self.assertRaises(ValueError):
+            review.check_submissions(self.samples, self.workload)
+
+    def test_outcome_and_timing_are_checked_before_aggregation(self):
+        for change in [
+            {"error": {"code": "rejected", "retry": "backoff", "correlation_id": "wait"}},
+            {"run_id": "also_accepted"},
+            {"submission_ms": -1},
+            {"send_delay_ms": float("nan")},
+            {"request_key": "scheduler_00000"},
+        ]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                review.check_submissions([*self.samples[:-1], self.busy | change], self.workload)
+
+    def test_repeated_admission_or_refusal_is_invalid(self):
+        for reply in (self.samples[0], self.busy):
+            with self.subTest(reply=reply), self.assertRaises(ValueError):
+                duplicate = reply | {"request_key": self.samples[1]["request_key"], "warmup": True}
+                review.check_submissions([self.samples[0], duplicate, *self.samples[2:]], self.workload)
 
 
 class TrialReviewTest(unittest.TestCase):

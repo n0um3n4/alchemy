@@ -49,6 +49,29 @@ def outage_timing(report):
     return {"loss_at_ms": loss, "restart_after_ms": delay}
 
 
+def check_submissions(submissions, workload):
+    warmup = workload.warmup * capacity.RATE
+    total = warmup + workload.seconds * capacity.RATE
+    require(len(submissions) == total, "Incomplete submission samples")
+    expected = {f"scheduler_{i:05d}": i < warmup for i in range(total)}
+    runs, refusals = set(), set()
+    for sample in submissions:
+        key = sample["request_key"]
+        require(key in expected and sample["warmup"] is expected[key], "Unexpected request key or warm-up phase")
+        del expected[key]
+        for latency in (sample["submission_ms"], sample["send_delay_ms"]):
+            require(type(latency) in (int, float) and isfinite(latency) and latency >= 0, "Invalid latency sample")
+        require(("run_id" in sample) != ("error" in sample), "Each submission needs exactly one outcome")
+        if "run_id" in sample:
+            value, seen = sample["run_id"], runs
+        else:
+            error = sample["error"]
+            require(error["code"] == "busy" and error["retry"] == "backoff", "Unexpected submission error")
+            value, seen = error["correlation_id"], refusals
+        require(isinstance(value, str) and value and value not in seen, "Missing or duplicate outcome ID")
+        seen.add(value)
+
+
 def review_trial(path, identity, seen):
     raw = path.read_bytes()
     report = json.loads(raw)
@@ -68,11 +91,7 @@ def review_trial(path, identity, seen):
             and len(workers["cpu_pairs"]) == 3 and (database["vcpus"], database["ram_mib"]) == (4, 8192),
             "The reported guest topology differs from the reference workload")
 
-    submissions = report["submissions"]
-    warmup = REFERENCE.warmup * capacity.RATE
-    require(len(submissions) == warmup + REFERENCE.seconds * capacity.RATE
-            and len({sample["request_key"] for sample in submissions}) == len(submissions)
-            and sum(sample["warmup"] for sample in submissions) == warmup, "Incomplete submission samples")
+    check_submissions(report["submissions"], REFERENCE)
     summary, histograms, dispatches = (report[key] for key in ("summary", "histograms", "dispatches"))
     timing = outage_timing(report)
     recorded_recoveries = report["outage"]["recoveries_ms"]
