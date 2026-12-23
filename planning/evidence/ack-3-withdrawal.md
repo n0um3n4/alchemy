@@ -21,4 +21,25 @@ Run names below stand in for the opaque run IDs. The table retains the MCP reque
 
 The second-pool report `dist/m5-recovery-b93e969/ack-rollback.json` has SHA-256 `566e8aff816c46efebf9e33e914d4c2cbe2cdb3b043228b4ae19fbf6216e69a7`. It binds the hosted canary report with SHA-256 `b1a0a1c1412cdc4df26adc983a9f5af1c016aa703d16ae748bebc309002b8a6f`. [Candidate archives](https://github.com/n0um3n4/alchemy/actions/runs/49084435071) · [Prior archives](https://github.com/n0um3n4/alchemy/actions/runs/49077996628) · [Replay instructions](../../servers/ackcident/README.md#candidate-withdrawal)
 
-ACK-3.3 awaits independent review of both attested packages and the withdrawal record.
+## Older controller and retry checks
+
+The candidate and `59e74df` archives have different digests but contain the same controller (SHA-256 `6527730f078f833e3c20564436e33750a3d907e56407d08d53416362d3f50aba`) and lab schema. The passing drill demonstrates recovery across these packages. It cannot establish compatibility with a different controller.
+
+An additional drill used the same hosted canary and the [earlier `0853f4a` package](https://github.com/n0um3n4/alchemy/actions/runs/49076863320) with controller SHA-256 `649744a56a35826ce0e6f039c6fbc5a11255e203001aeaa78e84ca97d81c28ff`. **Exclude this build from rollback.** It failed the OTP matrix.
+
+| Checkpoint | Observation |
+|---|---|
+| Candidate requests 1366 and 1367 | The saved run was complete. The new run was admitted and the controller stopped during reconciliation. |
+| Earlier controller requests 4 and 5 | Reconciliation took 32 ms. The interrupted run required review with zero published attempts despite one observed attempt, acknowledgement and effect. The saved run stayed complete and all 50 history and trace pairs retained their digests. |
+| Earlier controller requests 6 and 17 | The one-slot OTP smoke run completed. |
+| Earlier controller matrix | 43 OTP cases completed. After 35,069 ms the naive `worker_crash_after_commit` case with seed 15 still showed `running`. PostgreSQL recorded two attempts, one acknowledgement and two effects. The drill stopped before the remaining OTP cases and the RabbitMQ matrix. |
+
+The [focused replay](../../servers/ackcident/README.md#retry-the-four-otp-keys-across-a-package-change) preserved the original admission order of seeds 15, 98, 42 and 48. All four completed on each of `b93e969` and `59e74df`. Retrying after switching packages in either direction returned the same four run IDs with unchanged counts and artifact digests. Changing seed 15 to the idempotent worker returned `conflict`. Both audits found zero active leases and connections. The cause of the earlier deadline miss remains unconfirmed.
+
+| Report under `dist/m5-recovery-b93e969/` | SHA-256 |
+|---|---|
+| `ack-rollback-to-0853f4a.json` | `2b0add3ec63cf50de76d9848a6cdacab58fb8e45664c27051bd7f8aeb4519043` |
+| `ack-keys-downgrade.json` | `76a0b610e658a3d24c9ff8ae80f3ce24414ec8e41a563bd2c077d0aba6548e77` |
+| `ack-keys-upgrade.json` | `c59f469d4809f726ec37213a45fb9be06c2d9ae2360fc0c5d09ccc6dd6b93ce3` |
+
+ACK-3.3 awaits independent review of the candidate, the `59e74df` rollback package and the withdrawal record, including the failed older build.

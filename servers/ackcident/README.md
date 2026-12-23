@@ -78,3 +78,18 @@ python3 scripts/test_ack_rollback.py rollback --pool second-pool \
 ```
 
 The drill withdraws the controller after a committed effect and before evidence publication. It restarts with the verified prior controller and worker on the same journal, reconciles the interrupted run, checks the stored histories and traces, and reopens one slot. It then runs all eight scenario and worker combinations in a fresh journal per backend. Each matrix fits the 1,024-run retention cap while the original journal keeps its saved evidence. The final audit reconciles all three journals with the disposable database. Record the independent review against the exact candidate and report digests. [Package verification](../../docs/operations/candidate-packages.md) · [Recovery procedure](../../docs/servers/ackcident/ROADMAP.md#promotion-and-recovery)
+
+### Retry the four OTP keys across a package change
+
+For candidate `b93e969`, use the verified `59e74df` package as the prior build. The older `0853f4a` controller missed a deadline in the [withdrawal drill](../../planning/evidence/ack-3-withdrawal.md#older-controller-and-retry-checks). Replay that batch in a disposable PostgreSQL lab from the repository root.
+
+```sh
+unshare --user --map-current-user --net --pid --fork --mount-proc --kill-child \
+  python3 scripts/test_ack_withdrawal_keys.py --before candidates --after previous \
+    --output dist/ack-keys-downgrade.json
+unshare --user --map-current-user --net --pid --fork --mount-proc --kill-child \
+  python3 scripts/test_ack_withdrawal_keys.py --before previous --after candidates \
+    --output dist/ack-keys-upgrade.json
+```
+
+Each check waits for the four runs to complete, reopens their journal with the other package and resubmits the same keys. The run IDs, database counts, histories and traces must stay unchanged. Changing the worker variant under the first key must return `conflict`. This checks retry safety after completion. Run the full withdrawal drill above to test interruption during reconciliation. `make test-ack-control` also exercises the batch across a restart of the source build.
