@@ -23,6 +23,28 @@ def download_bundle(subject, scratch):
     return scratch / f"sha256:{checksum(subject)}.jsonl"
 
 
+def verification_material(candidate, integration, scratch, offline_trusted_root):
+    if offline_trusted_root is None:
+        candidate_bundle = download_bundle(candidate, scratch)
+        integration_bundle = download_bundle(integration, scratch)
+        trusted_root = scratch / "trusted-root.jsonl"
+        trusted_root.write_bytes(subprocess.check_output(["gh", "attestation", "trusted-root"], timeout=60))
+        return candidate_bundle, integration_bundle, trusted_root
+
+    trusted_root = offline_trusted_root.resolve(strict=True)
+
+    def local_bundle(subject):
+        directory = subject.parent.resolve()
+        if trusted_root.is_relative_to(directory):
+            raise ValueError("Supply an independent trusted root outside both evidence directories")
+        bundle = directory / "attestation.jsonl"
+        if not bundle.is_file():
+            raise ValueError(f"Missing offline attestation for {subject.name}")
+        return bundle
+
+    return local_bundle(candidate), local_bundle(integration), trusted_root
+
+
 def verify_subject(subject, bundle, trusted_root, workflow, source, expected_exit):
     result = subprocess.run([
         "unshare", "--user", "--map-current-user", "--net",
@@ -56,16 +78,14 @@ def check_archive_controls(packages, manifest, scratch):
     return results
 
 
-def main(packages, integration, source, output):
+def main(packages, integration, source, output, offline_trusted_root=None):
     if not REVISION.fullmatch(source):
         raise SystemExit("Supply the full frozen source commit")
     candidate = packages / MANIFEST
     with TemporaryDirectory(prefix="alchemy-provenance-") as directory:
         scratch = Path(directory)
-        candidate_bundle = download_bundle(candidate, scratch)
-        integration_bundle = download_bundle(integration, scratch)
-        trusted_root = scratch / "trusted-root.jsonl"
-        trusted_root.write_bytes(subprocess.check_output(["gh", "attestation", "trusted-root"], timeout=60))
+        candidate_bundle, integration_bundle, trusted_root = verification_material(
+            candidate, integration, scratch, offline_trusted_root)
         changed_manifest = scratch / MANIFEST
         changed_manifest.write_bytes(candidate.read_bytes() + b"\n")
         controls = {
@@ -102,6 +122,9 @@ if __name__ == "__main__":
     parser.add_argument("packages", type=Path, help="directory of the five attested candidate archives")
     parser.add_argument("integration_manifest", type=Path, help="attested hosted CI manifest from the same source")
     parser.add_argument("source_commit", help="full frozen source commit")
+    parser.add_argument("--offline-trusted-root", type=Path,
+                        help="use this independent root and attestation.jsonl next to each manifest without downloads")
     parser.add_argument("--output", type=Path, default=Path("dist/m5-candidate-provenance.json"))
     args = parser.parse_args()
-    main(args.packages.resolve(), args.integration_manifest.resolve(), args.source_commit, args.output)
+    main(args.packages.resolve(), args.integration_manifest.resolve(), args.source_commit, args.output,
+         args.offline_trusted_root)

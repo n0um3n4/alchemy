@@ -32,6 +32,17 @@ python3 scripts/check_candidate_provenance.py \
 
 The script downloads both public attestations and the trusted roots before running verification in a network namespace. It verifies each manifest under its own workflow policy, then applies the packaging policy to the signed integration manifest. It also checks a mismatched source commit, a changed candidate manifest, and one changed byte in each archive. The changed files exist only in a temporary directory. [Offline attestation verification](https://cli.github.com/manual/gh_attestation_verify)
 
+For a disconnected review, retain the original signed subjects in separate directories and keep each public attestation beside its subject as `attestation.jsonl`. The [M5 review bundle](../engineering/m5-evidence.md#candidate-review-bundle) includes these files. Obtain the trust root independently on a connected host with `gh attestation trusted-root`. Transfer it through a trusted channel and set `trusted_root` to its path outside the bundle. Set `candidate_commit` to the full frozen revision from the review record.
+
+```sh
+unshare --user --map-current-user --net \
+  python3 scripts/check_candidate_provenance.py "$bundle/packages/candidate" \
+    "$bundle/integration/m4-manifest.json" "$candidate_commit" \
+    --offline-trusted-root "$trusted_root" --output dist/offline-provenance.json
+```
+
+The offline check uses the same workflow and source restrictions and repeats all negative controls. A missing attestation stops the check. Record the root digest and results with the independent review.
+
 Use the same verified packages to repeat installation on the legacy MCP revision. Each server gets a fresh PID and network namespace, and the report records the selected protocol and package digest.
 
 ```sh
