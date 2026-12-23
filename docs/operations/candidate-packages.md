@@ -57,6 +57,8 @@ Both installation checks compare the error for an existing reference from anothe
 
 The `candidate-advisories` artifact contains the OSV results for the dependency versions in those archives. Run `python3 scripts/check_candidate_advisories.py candidates` to repeat the scan. It sends public package identifiers and versions to OSV and records the manifest digest, query time and returned advisories. [OSV batch API](https://google.github.io/osv.dev/post-v1-querybatch/)
 
+Read `scan_completed` before interpreting the results. For each package URL in `public_advisories`, `matched_packages` maps the products that list that version in their SBOM to their archive digests. Shared components are queried once. An interrupted scan retains known matches and leaves the remaining coverage unresolved. Check the advisory's applicability to each product with the security reviewer.
+
 Check the effective ACKcident and Synapse roles from the verified archives with PostgreSQL 18 tools.
 
 ```sh

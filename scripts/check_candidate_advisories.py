@@ -20,17 +20,17 @@ MAX_PAGES = 16
 MAX_RESPONSE = 2 * 1024 * 1024
 
 
-def components(directory, manifest):
-    versions = set()
-    for package in manifest["packages"].values():
+def packages_by_component(directory, manifest):
+    packages = {}
+    for product, package in manifest["packages"].items():
         with tarfile.open(directory / package["file"], "r:gz") as archive:
             with archive.extractfile("bom.cdx.json") as file:
                 inventory = json.load(file)
         for component in inventory["components"]:
             purl = component["purl"]
             require(PURL.fullmatch(purl), "candidate inventory contains an unsupported package identifier")
-            versions.add(purl)
-    return sorted(versions)
+            packages.setdefault(purl, {})[product] = package["sha256"]
+    return packages
 
 
 def query(batch):
@@ -75,7 +75,8 @@ def scan(versions, found):
 
 def main(directory, output):
     manifest = verify(directory)
-    versions = components(directory, manifest)
+    packages = packages_by_component(directory, manifest)
+    versions = sorted(packages)
     report = {
         "source_commit": manifest["source_commit"], "manifest_sha256": checksum(directory / MANIFEST),
         "checked_at_utc": datetime.now(timezone.utc).isoformat(), "database": OSV,
@@ -86,9 +87,11 @@ def main(directory, output):
         scan(versions, report["public_advisories"])
         report["scan_completed"] = True
     finally:
+        report["matched_packages"] = {purl: packages[purl] for purl in report["public_advisories"]}
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(encoded(report))
-    print(f"Checked {len(versions)} published package versions with OSV")
+    print(f"Checked {len(versions)} published package versions with OSV, "
+          f"{len(report['matched_packages'])} matched")
 
 
 if __name__ == "__main__":
