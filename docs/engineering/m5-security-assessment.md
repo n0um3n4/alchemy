@@ -2,6 +2,17 @@
 
 **Review status** Pending independent review. This assessment covers the five Linux x86-64 archives from source `b93e969c95e491d7f59434afb0ef2c1a8a77bdbcd690c57f5c98affc010a310e`. Their manifest SHA-256 is `394c96595f22ac9ce0d9e33dab1a78dd965d21b5a644e437939b72bc6bca0933`. [Attested archives](https://github.com/n0um3n4/alchemy/actions/runs/49084435071) · [M5 evidence](m5-evidence.md#dependency-isolation-and-packaging-checks)
 
+## Dependency finding for review
+
+The 2026-12-23 UTC scan matched [CVE-2026-139965](https://cna.erlef.org/cves/CVE-2026-139965.html) to Postgrex 0.22.4 in the ACKcident worker and Synapse archives. Both SBOMs also list Decimal 3.2.1. The publisher rates the issue Low (2.1). It requires an application to bind a Decimal with an untrusted exponent to a numeric query parameter. [Hex lists 0.23.1 as the first fixed release](https://hex.pm/packages/postgrex/advisories).
+
+The frozen applications expose no such parameter in the reviewed paths.
+
+- [ACKcident's ledger](../../elixir/ackcident/lib/alchemy/ackcident/ledger.ex) binds run identifiers, integer attempts and integer reservation deltas. The [lab schema](../../elixir/ackcident/priv/lab.sql) has no numeric or decimal column.
+- [Synapse admission](../../elixir/lib/alchemy/synapse/admission.ex) accepts bounded identifiers and resolves a registered profile revision. The [submission path](../../elixir/synapse/lib/alchemy/synapse/submissions.ex), [scheduler ledger](../../elixir/synapse/lib/alchemy/synapse/ledger.ex) and [synthetic destination](../../elixir/synapse/lib/alchemy/synapse/effects.ex) bind no client-supplied Decimal. The [schema](../../elixir/synapse/priv/submissions.sql) has no numeric or decimal column.
+
+Independent review must confirm applicability and record the disposition. Revisit this assessment if a caller can supply numeric values or a new decoder constructs Decimal structs. A driver upgrade changes both packages and requires a new candidate. The [scan record](m5-evidence.md#dependency-isolation-and-packaging-checks) keeps the match visible alongside the earlier results.
+
 ## Operator authority
 
 The v1 deployment uses local stdio clients in one organization and an operator-controlled private network for Synapse workers. The launcher configures workspace, process identity, state directories and dependency access. Tool inputs carry scoped references and typed arguments. Stdio frames carry protocol replies on stdout, with diagnostics on stderr. [MCP stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio) · [Alchemy authority decision](../adr/002-authority.md) · [Implementation threat review](../../SECURITY.md#threat-review-for-implementation)

@@ -4,18 +4,29 @@ Each evidence bundle identifies its tested source and build. The suite qualifica
 
 ## Candidate review bundle
 
-The current local draft at `dist/m5-review-b93e969-v2/` contains five product records, `suite.json`, 81 report files, the withdrawal transcript and the security assessment. It also retains the candidate, prior and excluded package sets with their public attestations and the separately attested hosted CI manifest. The local rebuild is comparison evidence only. Raw reports and attestations stay outside Git. Independent review is pending.
+The local draft at `dist/m5-review-b93e969-v2/` contains five product records, `suite.json`, 81 report files, the withdrawal transcript and the initial security assessment. It also retains the candidate, prior and excluded package sets with their public attestations and the separately attested hosted CI manifest. The local rebuild is comparison evidence only. Raw reports and attestations stay outside Git. Independent review is pending.
 
-From the repository root, check the inventory against this record and verify all 113 files before using the draft.
+**Review the [updated security assessment](m5-security-assessment.md#dependency-finding-for-review) with the draft.** The subsequent dependency scan found a Postgrex advisory in two packages.
+
+The two local archives preserve the draft and its supplement separately. The supplement contains the latest assessment and scan, the installation replays and an isolated Postgrex compatibility experiment.
+
+| Local archive | SHA-256 |
+|---|---|
+| `dist/m5-review-b93e969-v2.tar.gz` | `846a3219811d8f6f10d317df9935b993073a6704c0cbdf0e8586fc30508b805d` |
+| `dist/m5-handoff-b93e969.tar.gz` | `0aafddd98a3b55cda6718c99a8e4709a7d15bf87a532d63ec524b8d6589a6331` |
+
+Compare both archive digests before extracting into a fresh `dist/`. From the repository root, check the inventories against this record and verify the 113 draft files and 32 supplemental files.
 
 ```sh
 bundle=dist/m5-review-b93e969-v2
 candidate_commit=b93e969c95e491d7f59434afb0ef2c1a8a77bdbcd690c57f5c98affc010a310e
-(
-  cd "$bundle" || exit 1
-  printf '32a617e7150cc64956671c179299b0e97dda9a424fcfa96606fc178124f8f9e2  SHA256SUMS\n' | sha256sum --check || exit 1
+verify_inventory() (
+  cd "$1" || exit 1
+  printf '%s  SHA256SUMS\n' "$2" | sha256sum --check || exit 1
   sha256sum --check --quiet SHA256SUMS
 )
+verify_inventory "$bundle" 32a617e7150cc64956671c179299b0e97dda9a424fcfa96606fc178124f8f9e2 &&
+  verify_inventory dist/m5-handoff-b93e969 4aa9d9683bfe6cde1ff10973d10f4ac53269ff36ca6ec3d4a47800c4d9c79b16
 ```
 
 The suite report SHA-256 is `f7382d2c51a1b45eaaa51bd722d0f4088c1e9e8d81c63faa384965e281bce88b`. Follow the [offline verification procedure](../operations/candidate-packages.md) using a separately obtained trust root. The candidate and CI manifests passed verification with the network disabled. All five attestation checks and all five modified-archive controls agreed with the online replay. The offline report `reports/m5-provenance-b93e969/offline.json` has SHA-256 `5d33ad6c0a41599610a8b7e084efcc760ca8e5e114ca34434acbaffe7965d801`.
@@ -117,13 +128,19 @@ Applying the attested Synapse migrations to the frozen beta schema produced the 
 
 The 2026-12-13 23:44 UTC OSV replay checked the same 108 package versions and reported zero matches. Its report `dist/m5-role-review-b93e969/candidate-advisories.json` has SHA-256 `0aeaf6fff752a5dd1074047818580c7e131f62436978502f6cd02d98f9be2685`. [Advisory scan replay](../operations/candidate-packages.md)
 
-The follow-up RustSec scan used advisory database revision `9af89d8dc6de67777f9d58b78106c8add835ea2b` and reported zero findings for the candidate lockfile. The redacted Gitleaks replay scanned the 212 commits reachable from the candidate and exited successfully. The review bundle includes the RustSec report and the Gitleaks scan metadata.
+The 2026-12-23 05:06 UTC OSV replay checked those same 108 versions and matched [CVE-2026-139965](https://osv.dev/vulnerability/EEF-CVE-2026-139965) to Postgrex 0.22.4. The ACKcident and Synapse archive digests match the corresponding installation reports. The scan at `dist/m5-handoff-b93e969/advisory-scope.json` has SHA-256 `4ebebdb1a7d1aba3dc5c77e5bb550bec8bcd9707748f6812f6a2c14d34d322a2`. RustSec database `9e00ea569ee88c44f5560687a3992b30158dab0f` returned no findings or warnings for the frozen lockfile. Redacted Gitleaks verification passed for all 212 candidate commits.
+
+The original review bundle retains the earlier RustSec scan at database revision `9af89d8dc6de67777f9d58b78106c8add835ea2b` and the Gitleaks metadata for comparison.
+
+In a disposable checkout of `b93e969`, changing the two Postgrex pins to [0.23.1](https://hex.pm/packages/postgrex/0.23.1) changed only Postgrex in each lockfile. The source builds passed `make test-ack-lab test-synapse test-synapse-leases test-synapse-effects` in isolated namespaces. The supplement contains the tested diff and report digests under `postgrex-compatibility/`. The candidate still uses 0.22.4. These checks cannot qualify an upgraded package.
 
 The suite checks exercise both MCP revisions, scoped artifact reads, redacted fixture diagnostics and explicit adapter revocation. The attested Blackbox and Synapse executables also passed direct and delegated reads of the M4 traces, a missing-event control, disabled and revoked grants, and downstream schema rejection. The tests observed zero model dispatches. The packaged delegation report `dist/m5-delegation-b93e969-packaged.json` has SHA-256 `7450625fd58070e1cada1c0bf97e3708f7339c0af89e38c9841cc7200ac85158`. M5.2 still requires the independent threat and privilege review. M5.4 requires a second person to repeat the installation and removal steps and verify the package signatures. [M4 input evidence](m4-evidence.md) · [Installation and attestation instructions](../operations/candidate-packages.md)
 
 The follow-up delegation replay used the M4 manifest from the five-package integration run above and matched the Blackbox and Synapse executable digests against that manifest. Its report `dist/m5-role-review-b93e969/delegation.json` has SHA-256 `47927b8206f3d427b12e69463e8fefcfbae36689a484079771963f7eed84386c`.
 
 Ten fresh installations from the attested archives exercised workspace isolation on both MCP revisions. Synapse also exercised actor isolation within one workspace. The 12 pairs of out-of-scope and missing references returned matching unavailable errors and diagnostics apart from correlation IDs. The ten malformed requests were rejected, and the exported reports had zero synthetic marker matches. The report index `dist/m5-package-isolation-b93e969/index.json` binds the results to the archive digests and has SHA-256 `0cc6c9f0a7e32b1bfbe3795a526aa1c3166886e058a4cdf2f1f53c8a09add4b9`. [Installation replay](../operations/candidate-packages.md)
+
+A fresh clone at `e96d3a9` verified the unpacked draft and repeated the ten installations offline. Each workflow completed and retained its external state after uninstall. A separate replay followed all five packaged `INSTALL.md` guides on MCP `2026-07-28`, including Entropy's Elixir example and Blackbox's timeline lookup. The supplement records these automated checks in `index.json` and `instructions/`. Second-person verification remains open.
 
 ## Recovery and rollback
 
