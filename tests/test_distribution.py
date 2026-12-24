@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "scripts"), *sys.path]):
     import package_candidates as packages
+    import rehearse_installs as rehearsal
     import stage_distribution as stage
 
 
@@ -25,7 +26,8 @@ class DistributionTest(unittest.TestCase):
         (self.inputs / "scratch").write_text("must stay local")
         revision = packages.checked_output("git", "rev-parse", "HEAD")
         manifest = {"schema_version": 1, "stage": "qualification", "source_commit": revision,
-                    "platform": packages.PLATFORM, "packages": {}}
+                    "platform": packages.PLATFORM, "mcp_versions": ["2025-11-25", "2026-07-28"],
+                    "packages": {}}
         for product, files in packages.PRODUCT_FILES.items():
             payload = {name: b"fixture" for name in [*files, "LICENSE", "INSTALL.md", "bom.cdx.json"]}
             payload["BUILD.json"] = packages.encoded({"product": product, "source_commit": revision,
@@ -99,3 +101,37 @@ class DistributionTest(unittest.TestCase):
         notes.symlink_to(stage.NOTES)
         with self.assertRaisesRegex(ValueError, "regular"):
             stage.verify_copy(self.output, self.identity, digest)
+
+    def test_install_requires_verified_bytes_and_fresh_reports(self):
+        self.assemble()
+        with patch.object(rehearsal, "install") as run:
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                rehearsal.rehearse(self.output, self.identity, "0" * 64, self.output.parent / "reports")
+            with self.assertRaisesRegex(ValueError, "report directory"):
+                rehearsal.rehearse(self.output, self.identity, "0" * 64, self.output / "reports")
+            run.assert_not_called()
+
+    def test_no_summary_for_failed_install(self):
+        digest = self.assemble()
+        reports = self.output.parent / "reports"
+        with patch.object(rehearsal, "install", side_effect=ValueError("missing terminal state")):
+            with self.assertRaisesRegex(ValueError, "terminal"):
+                rehearsal.rehearse(self.output, self.identity, digest, reports)
+        self.assertFalse((reports / "summary.json").exists())
+
+    def test_wrong_executable_or_retained_state_blocks_transcript(self):
+        root = self.output.parent
+        package = {"sha256": "1" * 64, "members": {"bin/entropy": {"sha256": "2" * 64}}}
+        report = {"product": "entropy", "protocol_version": rehearsal.PROFILES[0],
+                  "package_sha256": package["sha256"], "installed_sha256": {"entropy": "3" * 64},
+                  "exit_code": 0, "uninstall": {"package_removed": True, "owned_state_preserved": False}}
+
+        def simulate(command, **options):
+            command[-1].write_bytes(packages.encoded(report))
+
+        with patch.object(rehearsal.subprocess, "run", side_effect=simulate):
+            for message in ("mismatch", "uninstall"):
+                with self.assertRaisesRegex(ValueError, message):
+                    rehearsal.install(self.inputs, "entropy", rehearsal.PROFILES[0], package, root)
+                report["installed_sha256"]["entropy"] = "2" * 64
+        self.assertFalse(list(root.glob("*-entropy.json")))

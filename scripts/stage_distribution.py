@@ -111,8 +111,10 @@ def verify_copy(directory, identity, expected):
     regular(sums)
     require(checksum(sums) == expected and inventory(directory, identity) == sums.read_bytes(),
             "Distribution inventory mismatch")
-    check_members(directory, verify_packages(directory, identity))
+    manifest = verify_packages(directory, identity)
+    check_members(directory, manifest)
     audit_archive((directory / "alchemy-source.tar").read_bytes(), identity.source)
+    return manifest
 
 
 def main():

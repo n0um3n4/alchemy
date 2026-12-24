@@ -114,3 +114,14 @@ unshare --user --map-current-user --net python3 scripts/stage_distribution.py \
 ```
 
 Stop on failure. Keep any install transcripts outside the verified directory. Use the five individual installation guides to repeat a real workflow, remove each package and confirm preservation of external state. A second operator must record the results and verify the final distribution signatures independently.
+
+The automated rehearsal uses the same inputs and a new report directory. Use an isolated Linux lab with user, PID and network namespaces, the repository test dependencies and the five packages' host prerequisites. This command **runs the verified executables**.
+
+```sh
+unshare --user --map-current-user --net python3 scripts/rehearse_installs.py \
+  dist/received --source "$candidate_commit" --manifest-sha256 "$manifest_sha" \
+  --trusted-root "$trusted_root" --inventory-sha256 "$inventory_sha" \
+  --reports dist/install-review
+```
+
+Each of ten runs installs into a fresh private directory, exercises a tool and verifies retained state on removal. The script checks the installed executable digests and both MCP profiles, then verifies the distribution again. Only a complete run produces `summary.json`. Retain partial transcripts separately if a run fails. The summary binds the source, inventory, package manifest, trust root and individual transcripts for review.
