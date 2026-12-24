@@ -77,7 +77,11 @@ python3 scripts/test_ack_rollback.py rollback --pool second-pool \
   --output dist/ack-3-rollback.json
 ```
 
+Rollback requires the verified prior manifest digest. The harness checks it before starting the disposable services and again before unpacking the prior package. The canary writes `dist/ack-3-canary.json` by default. Rollback writes `dist/ack-3-rollback.json` and rejects output or staging paths that alias the first-pool report.
+
 The drill withdraws the controller after a committed effect and before evidence publication. It restarts with the verified prior controller and worker on the same journal, reconciles the interrupted run, checks the stored histories and traces, and reopens one slot. It then runs all eight scenario and worker combinations in a fresh journal per backend. Each matrix fits the 1,024-run retention cap while the original journal keeps its saved evidence. The final audit reconciles all three journals with the disposable database. Record the independent review against the exact candidate and report digests. [Package verification](../../docs/operations/candidate-packages.md) · [Recovery procedure](../../docs/servers/ackcident/ROADMAP.md#promotion-and-recovery)
+
+The [offline M5 replay](../../docs/engineering/m5-evidence.md#offline-review-of-the-frozen-draft) checks the full archived drill without repeating it. A separate rehearsal of the updated harness at `65f74c4` used `--per-cell 1` in a 4 GiB disposable lab. It reconciled 68 runs with zero mismatches, active leases, open connections or remaining queues. It preserved 50 history and trace pairs and returned `needs_review` for the interruption in 50 ms. The smoke report `dist/m5-ack-review-smoke-65f74c4.json` has SHA-256 `77c2a3bad90d54f8d7a01b9c4d3bf12a0cf81f024d777968759a927a2d440d68`. Keep the full 125 cases per cell and independent review for qualification.
 
 ### Retry the four OTP keys across a package change
 

@@ -41,6 +41,32 @@ python3 scripts/synapse_reference/review.py "$bundle/packages/candidate" \
   "$bundle"/reports/syn-3-reference-b93e969-paged/trial-*/result.json
 ```
 
+### Offline review of the frozen draft
+
+Use the trusted checkout containing `scripts/review_m5.py` and the two extracted inventories above. Obtain a [separate public trust root](../operations/candidate-packages.md) and set `trusted_root` to its path outside both inputs. Use the project's Python dependencies and GitHub CLI on Linux. The replay reads the original files without starting a server or querying the advisory database.
+
+```sh
+unshare --user --map-current-user --net python3 -E -B scripts/review_m5.py \
+  dist/m5-review-b93e969-v2 \
+  --inventory-sha256 32a617e7150cc64956671c179299b0e97dda9a424fcfa96606fc178124f8f9e2 \
+  --supplement dist/m5-handoff-b93e969 \
+  --supplement-sha256 4aa9d9683bfe6cde1ff10973d10f4ac53269ff36ca6ec3d4a47800c4d9c79b16 \
+  --trusted-root "$trusted_root"
+```
+
+The current draft returns **1** with a JSON report because Synapse has one of three required passes. Exit **2** means the replay failed and stdout contains no report. Exit **0** means no product check was marked blocked. Every report requires independent review. The tool never signs, accepts or promotes a candidate.
+
+The disconnected replay checked the three signed package manifests, 15 archives, the hosted integration manifest and 153 product evidence references. The packaged integration run used all six expected executables for 60 RabbitMQ runs, two OTP runs and 30 compatibility cases. The hosted job used different bytes for the ACKcident worker, Blackbox and Synapse. Use the packaged run for comparisons against the distributed executables.
+
+| Check | Result for the frozen packages |
+|---|---|
+| ACKcident capacity | Both 1,000-case matrices matched the recorded database counts. OTP p95 and p99 were 1,852 and 1,906 ms. RabbitMQ p95 and p99 were 2,155 and 2,260 ms. Eight warmups were excluded. |
+| ACKcident recovery | The two-hour soak reconciled 800 completions and 20 interruptions. The prior package reconciled 2,052 runs. Both retry directions preserved the four saved keys, counts and artifact digests. [Withdrawal limits](../../planning/evidence/ack-3-withdrawal.md#older-controller-and-retry-checks) |
+| Synapse capacity | Recomputing the three full attempts preserved one incomplete trial, one pass at 1.55 ms peak round trip and one failure at 3.93 ms. The portable run and calibration do not count. |
+| Installation and dependencies | The supplement matched ten installation reports and twelve reference checks. Both archived scans covered 108 dependency versions. The [Postgrex finding](m5-security-assessment.md#dependency-finding-for-review) remains open for ACKcident and Synapse. |
+
+The `draft_checks` field lists the states recorded in the draft. Only the checks described here are replayed. For wire frames that the recorder retained solely by length and digest, the tool can check metadata only. The report omits message bodies, run IDs, request keys and local paths. With trust root SHA-256 `b751601b8a079b8cbacff365715fa4f4dd769f90aed105cf517debc3903fcd91`, the local report `dist/m5-b93e969-offline-review.json` has SHA-256 `88e031de7eda2cdb89b1190cb6517851af8ddbadc009e7419d3f76ed2fe33235`. A wrong inventory pin returned 2 with empty stdout.
+
 ### Original draft
 
 The earlier draft at `dist/m5-review-b93e969/` contains a review record for each of the five attested packages and a suite report, `suite.json`. The records tie the package identities to the capacity, integration, recovery, installation and isolation results and retain the incomplete Synapse trials. The bundle includes 51 report files and the redacted ACKcident withdrawal transcript. [Candidate archives](https://github.com/n0um3n4/alchemy/actions/runs/49084435071)
