@@ -90,3 +90,27 @@ unshare --user --map-current-user --net --pid --fork --mount-proc --kill-child \
 The drill verifies the archive, launches its frontend and workers and applies its existing additive migrations to a disposable beta database. The report identifies the manifest, archive, executable and migration digests and reconciles the accepted keys after rolling back on both MCP revisions.
 
 Local builds use the pinned toolchains and locked dependencies. Run `make package-candidates` with a fresh output directory and `make test-candidate-packages` to verify and exercise those exact archives. The hosted attestation conveys build provenance. Review and release approval are recorded independently under the [production criteria](production.md). [Artifact attestation verification](https://cli.github.com/manual/gh_attestation_verify)
+
+## Offline distribution rehearsal
+
+Use a trusted checkout with the frozen commit available locally. Follow the disconnected review procedure above to obtain the independent trust root and package inputs. Pin the source and manifest SHA-256 to the reviewed pair. These examples use the M5 review bundle. Use a new directory for each assembly.
+
+```sh
+candidate_commit=b93e969c95e491d7f59434afb0ef2c1a8a77bdbcd690c57f5c98affc010a310e
+manifest_sha=394c96595f22ac9ce0d9e33dab1a78dd965d21b5a644e437939b72bc6bca0933
+unshare --user --map-current-user --net python3 scripts/stage_distribution.py \
+  dist/qualification --source "$candidate_commit" --manifest-sha256 "$manifest_sha" \
+  --trusted-root "$trusted_root" --assemble-from "$bundle/packages/candidate"
+```
+
+Preserve the printed digest of `SHA256SUMS` through a separate trusted channel. The copy includes the original manifest and attestation, five unchanged archives, their SBOMs and installation instructions, an audited Git tarball and the [migration and rollback notes](candidate-handoff.md). Only the package manifest carries a build attestation. The outer inventory includes the current review notes, so editing those notes changes the inventory digest. No tool here signs or publishes.
+
+On the receiving host, use a trusted copy of the verifier, a fresh directory containing the transferred files and the independent inputs above. Set `inventory_sha` to the previously recorded digest. Verification checks the complete set before opening any archive. It works without a Git checkout of the source commit.
+
+```sh
+unshare --user --map-current-user --net python3 scripts/stage_distribution.py \
+  dist/received --source "$candidate_commit" --manifest-sha256 "$manifest_sha" \
+  --trusted-root "$trusted_root" --verify "$inventory_sha"
+```
+
+Stop on failure. Keep any install transcripts outside the verified directory. Use the five individual installation guides to repeat a real workflow, remove each package and confirm preservation of external state. A second operator must record the results and verify the final distribution signatures independently.
