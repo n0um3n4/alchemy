@@ -6,9 +6,30 @@ import json
 from math import isfinite
 from pathlib import Path
 
-from run import REFERENCE, capacity
+from run import DISK_BYTES, REFERENCE, capacity
 
 from package_candidates import MANIFEST, checksum, encoded, require, verify
+
+
+def check_resources(report):
+    runner, workers, database = report["runner"], report["workers"], report["postgresql"]
+    cpus = runner["cpu_affinity"]
+    require(isinstance(cpus, list) and len(cpus) >= 12 and all(type(cpu) is int and cpu >= 0 for cpu in cpus)
+            and cpus == sorted(set(cpus)), "Invalid runner CPU affinity")
+    # The launcher records affinity before reserving the first two CPUs for the load client.
+    pairs = workers["cpu_pairs"]
+    require(pairs == [cpus[2:4], cpus[4:6], cpus[6:8]] and database["cpus"] == cpus[8:12]
+            and all(type(cpu) is int for group in [*pairs, database["cpus"]] for cpu in group),
+            "Guest CPU assignments differ from the reference layout")
+    limits = runner["cgroup_limits_bytes"]
+    sizes = (workers["vcpus"], workers["ram_mib"], workers["slots"],
+             database["vcpus"], database["ram_mib"], database["ssd_bytes"])
+    require(all(type(size) is int for size in sizes) and sizes == (2, 4096, 8, 4, 8192, DISK_BYTES),
+            "Invalid reference guest resources")
+    memory = runner["host_memory_bytes"], limits.get("memory.max"), limits.get("memory.swap.max")
+    require(all(type(size) is int for size in memory) and memory[0] >= memory[1] == 22 * 1024**3
+            and memory[2] == 0, "Expected a 22 GiB lab with swap disabled")
+    return {"client": cpus[:2], "workers": pairs, "postgresql": database["cpus"]}
 
 
 def network_peak(report):
@@ -17,13 +38,16 @@ def network_peak(report):
     require(len(initial) == 3 and len(nodes) == 4 and initial.keys() <= nodes.keys(),
             "Expected three original workers and one replacement")
     require(report["outage"]["owner"] in initial, "The outage must stop an original worker")
+    for worker in (*initial.values(), *nodes.values()):
+        samples = worker["ping_ms"]
+        require(isinstance(samples, list) and len(samples) == 24
+                and all(type(sample) in (int, float) and isfinite(sample) and sample >= 0 for sample in samples),
+                "Expected 24 recorded round trips per worker")
+        require(type(worker["peak_rss_kib"]) is int and 0 < worker["peak_rss_kib"] < 4 * 1024**2,
+                "Invalid worker memory measurement")
     for owner, worker in initial.items():
         require(worker["ping_ms"] == nodes[owner]["ping_ms"], "The original round-trip samples changed")
-    for worker in nodes.values():
-        samples = worker["ping_ms"]
-        require(len(samples) == 24 and all(isfinite(sample) and sample >= 0 for sample in samples),
-                "Expected 24 recorded round trips per worker")
-        require(0 < worker["peak_rss_kib"] < 4 * 1024**2, "Invalid worker memory measurement")
+        require(worker["peak_rss_kib"] <= nodes[owner]["peak_rss_kib"], "Worker memory peak decreased")
     return max(max(worker["ping_ms"]) for worker in nodes.values())
 
 
@@ -85,12 +109,7 @@ def review_trial(path, identity, seen):
         require(report["passed"] is False, "An incomplete trial cannot have passed")
         return {**result, "status": "incomplete", "failure_kind": report["failure"]["kind"]}
 
-    workers = report["workers"]
-    database = report["postgresql"]
-    require((workers["vcpus"], workers["ram_mib"], workers["slots"]) == (2, 4096, 8)
-            and len(workers["cpu_pairs"]) == 3 and (database["vcpus"], database["ram_mib"]) == (4, 8192),
-            "The reported guest topology differs from the reference workload")
-
+    layout = check_resources(report)
     check_submissions(report["submissions"], REFERENCE)
     summary, histograms, dispatches = (report[key] for key in ("summary", "histograms", "dispatches"))
     timing = outage_timing(report)
@@ -106,7 +125,8 @@ def review_trial(path, identity, seen):
     require(report["scheduler_targets_met"] is True and report["network_target_met"] is network_passed
             and report["passed"] is network_passed, "The recorded outcome differs from the measured criteria")
     record_trial(report, seen)
-    return {**result, **timing, "status": "passed" if network_passed else "network_limit_exceeded",
+    return {**result, **timing, "cpu_layout": layout,
+            "status": "passed" if network_passed else "network_limit_exceeded",
             "workload_started_at_ms": report["workload_started_at_ms"], "lost_worker": report["outage"]["owner"],
             "peak_round_trip_ms": peak, "summary": summary, "recovered_claims": len(recorded_recoveries)}
 

@@ -106,3 +106,56 @@ class TrialReviewTest(unittest.TestCase):
                 report["outage"][key] = timestamp
                 with self.assertRaises(ValueError):
                     review.outage_timing(report)
+
+
+class ReferenceResourceTest(unittest.TestCase):
+    def setUp(self):
+        self.cpus = list(range(4, 32, 2))
+        self.report = {
+            "runner": {"cpu_affinity": self.cpus, "host_memory_bytes": 32 * 1024**3,
+                       "cgroup_limits_bytes": {"memory.max": 22 * 1024**3, "memory.swap.max": 0}},
+            "workers": {"vcpus": 2, "ram_mib": 4096, "slots": 8,
+                        "cpu_pairs": [self.cpus[2:4], self.cpus[4:6], self.cpus[6:8]]},
+            "postgresql": {"vcpus": 4, "ram_mib": 8192, "cpus": self.cpus[8:12],
+                           "ssd_bytes": 512 * 1024**2},
+        }
+
+    def test_noncontiguous_affinity_with_spare_cpus(self):
+        layout = review.check_resources(self.report)
+        self.assertEqual(layout["client"], [4, 6])
+        self.assertEqual(layout["workers"], [[8, 10], [12, 14], [16, 18]])
+        self.assertEqual(layout["postgresql"], [20, 22, 24, 26])
+
+    def test_invalid_guest_placement_or_limits(self):
+        for section, key, value in (
+            ("runner", "cpu_affinity", self.cpus[:11]),
+            ("runner", "cpu_affinity", self.cpus[:12] + [26]),
+            ("workers", "cpu_pairs", [[8, 10], [10, 12], [16, 18]]),
+            ("workers", "cpu_pairs", [[4, 6], [12, 14], [16, 18]]),
+            ("workers", "cpu_pairs", [[8, 10], [12, 14], [16, 32]]),
+            ("postgresql", "cpus", [18, 22, 24, 26]),
+            ("postgresql", "ssd_bytes", 1024),
+            ("runner", "host_memory_bytes", 8 * 1024**3),
+            ("runner", "cgroup_limits_bytes", {"memory.max": 22 * 1024**3, "memory.swap.max": 1}),
+        ):
+            report = deepcopy(self.report)
+            report[section][key] = value
+            with self.subTest(section=section, key=key), self.assertRaises(ValueError):
+                review.check_resources(report)
+
+    def test_round_trips_and_rss_require_actual_measurements(self):
+        report = {"worker_nodes": {name: {"ping_ms": [0.8] * 24, "peak_rss_kib": 1024}
+                                   for name in ("a", "b", "c", "d")},
+                  "outage": {"owner": "c"}}
+        report["initial_network"] = {name: deepcopy(report["worker_nodes"][name]) for name in "abc"}
+        self.assertEqual(review.network_peak(report), 0.8)
+        changed = deepcopy(report)
+        changed["initial_network"]["a"]["peak_rss_kib"] += 1
+        with self.assertRaisesRegex(ValueError, "decreased"):
+            review.network_peak(changed)
+        for field, value in (("ping_ms", [True] * 24), ("ping_ms", [float("nan")] * 24),
+                             ("peak_rss_kib", True), ("peak_rss_kib", 0.5)):
+            edited = deepcopy(report)
+            edited["worker_nodes"]["d"][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                review.network_peak(edited)

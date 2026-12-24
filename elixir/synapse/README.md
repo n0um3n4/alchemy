@@ -78,6 +78,8 @@ python3 scripts/synapse_reference/review.py /path/to/verified-candidates \
 
 The reviewer checks every scheduled request key, warm-up flag, latency and outcome. Replies may arrive out of order. Each request must have either a unique run ID or a `busy` reply with backoff advice and its own correlation ID.
 
+For each completed trial, the reviewer reconstructs the reserved client CPUs, three worker pairs and four database CPUs from the recorded affinity. It checks the guest sizes, 512 MiB disk image, 22 GiB memory cap, disabled swap and the original and final network and resident memory samples. The lab host still needs separate verification of available RAM and physical SSD storage.
+
 The loss time excludes warm-up. The restart delay ends when the runner requests the replacement, before guest boot. The reviewer compares both offsets to the scheduled seconds, 600 and 60, and reports the measured milliseconds. Each completed trial must have fresh worker and run IDs. A changed filename or start timestamp cannot make a copy independent.
 
 Include the reports from earlier attempts when reviewing another batch against the same candidate. The reviewer retains incomplete trials and network failures in the output. It exits nonzero for inconsistent evidence or when fewer than three trials pass.
