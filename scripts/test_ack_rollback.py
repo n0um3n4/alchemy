@@ -26,7 +26,6 @@ from test_m4_compat import commit
 
 BACKENDS = ("otp", "rabbitmq")
 CANARY_TOTAL = 50
-PREVIOUS_MANIFEST = "7dfaccc6b3dcafdbdc10b4f68df617328e83fb6402eaf421416221e19f7e3f63"
 
 
 def package(directory, destination):
@@ -175,25 +174,39 @@ def run(args, work, cluster, broker):
         save(args.output, report)
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("canary", "rollback"))
     parser.add_argument("--pool", required=True)
     parser.add_argument("--candidate-packages", required=True, type=Path)
     parser.add_argument("--previous-packages", type=Path)
-    parser.add_argument("--previous-manifest-sha256", default=PREVIOUS_MANIFEST,
+    parser.add_argument("--previous-manifest-sha256",
                         help="SHA-256 of the independently verified prior manifest")
     parser.add_argument("--first-pool-report", type=Path)
     parser.add_argument("--per-cell", type=int, choices=range(1, 126), default=125)
     parser.add_argument("--rabbitmq-root", required=True, type=Path)
     parser.add_argument("--namespace", required=True)
-    parser.add_argument("--output", type=Path, default=Path("dist/ack-3-canary.json"))
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--inside", nargs=4)
-    args = parser.parse_args()
-    if args.stage == "rollback" and not (args.previous_packages and args.first_pool_report):
-        parser.error("rollback requires a prior package and a successful first-pool report")
-    if not re.fullmatch("[a-f0-9]{64}", args.previous_manifest_sha256):
-        parser.error("the prior manifest digest must be a lowercase SHA-256")
+    args = parser.parse_args(argv)
+    if args.output is None:
+        args.output = Path(f"dist/ack-3-{args.stage}.json")
+    if args.stage == "rollback":
+        if not (args.previous_packages and args.first_pool_report and args.first_pool_report.is_file()):
+            parser.error("rollback requires a prior package and a successful first-pool report")
+        if not re.fullmatch("[a-f0-9]{64}", args.previous_manifest_sha256 or ""):
+            parser.error("rollback requires --previous-manifest-sha256 with the verified lowercase SHA-256")
+        manifest = args.previous_packages / MANIFEST
+        if not manifest.is_file() or manifest.is_symlink() or checksum(manifest) != args.previous_manifest_sha256:
+            parser.error("the prior manifest does not match the attested digest")
+        for path in (args.output, args.output.with_suffix(".next")):
+            if path.exists() and path.samefile(args.first_pool_report):
+                parser.error("the rollback output would overwrite the first-pool report")
+    return args
+
+
+def main():
+    args = parse_args()
     if args.inside:
         socket, outer, uid, gid = args.inside
         verify_namespace(int(outer))
