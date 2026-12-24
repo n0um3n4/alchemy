@@ -92,3 +92,56 @@ class InventoryTests(unittest.TestCase):
             suite = {"package_sets": {role: {"commit": build * 64} for role, build in builds.items()}}
             with self.assertRaisesRegex(ValueError, "distinct"):
                 review.package_sets(None, suite, None)
+
+
+class IntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest = {"source_commit": "source", "packages": {
+            product: {"members": {f"bin/{product}": {"sha256": product}}}
+            for product in review.PRODUCT_FILES}}
+        self.manifest["packages"]["ackcident"]["members"]["libexec/ackcident_lab"] = {"sha256": "worker"}
+
+    def test_hosted_comparison_cannot_replace_the_packaged_build(self):
+        digests = {product: product for product in review.PRODUCT_FILES} | {"ack_worker": "worker"}
+        exact = {"commit": "source", "binaries": digests, "contracts": "same", "acceptance_script": "same"}
+        other = exact | {"binaries": digests | {"ack_worker": "rebuild"}}
+        self.assertEqual(review.compare_builds(self.manifest, exact, other), ["ack_worker"])
+        with self.assertRaises(ValueError):
+            review.compare_builds(self.manifest, other, exact)
+        with self.assertRaises(ValueError):
+            review.compare_builds(self.manifest, exact, other | {"contracts": "changed"})
+
+    def test_matrix_needs_unique_pairs_and_installed_candidate_bytes(self):
+        matrix = [{"protocol_version": version, "product": product, "client": client, "server": server,
+                   "exit_code": 0, "installed_sha256": review.executable_digests(package)}
+                  for product, package in self.manifest["packages"].items()
+                  for version in review.PROFILES for client in ("candidate", "beta")
+                  for server in ("candidate", "beta") if client != server or client == "candidate"]
+        review.check_pairs(matrix, self.manifest)
+        for rows in (matrix[:-1], matrix[1:] + [matrix[-1]], [matrix[0] | {"installed_sha256": {}}] + matrix[1:]):
+            with self.assertRaises(ValueError):
+                review.check_pairs(rows, self.manifest)
+
+    def test_partial_outcome_and_database_counts_are_checked(self):
+        def trial(n):
+            backend, index = ("otp", 0) if n == 30 else ("rabbitmq", n)
+            observations = {}
+            outcomes = {"partial": {"verdict": "inconclusive"}} if index == 0 else {}
+            for variant, count, verdict in (("naive", 2, "violated"), ("idempotent", 1, "satisfied")):
+                observations[variant] = {
+                    "database": {"deliveries": 1, "attempts": 2, "effects": count, "acknowledgements": 1},
+                    "status": {"state": "completed", "history_id": variant}}
+                outcomes[variant] = {"verdict": verdict, "history_id": variant}
+            return {"backend": backend, "protocol": review.PROFILES[1 - index % 2],
+                    "scope": f"{backend}_{index}", "seed": 7 + index,
+                    "ackcident": observations, "paradox": {"verdicts": outcomes}}
+
+        data = {"trial_pairs": 30, "trials": [trial(n) for n in range(30)], "otp_control": trial(30)}
+        review.check_acceptance(data)
+        data["otp_control"]["paradox"]["verdicts"]["partial"]["verdict"] = "satisfied"
+        with self.assertRaises(ValueError):
+            review.check_acceptance(data)
+        data["otp_control"] = trial(30)
+        data["trials"][10]["ackcident"]["naive"]["database"]["effects"] = 1
+        with self.assertRaises(ValueError):
+            review.check_acceptance(data)
