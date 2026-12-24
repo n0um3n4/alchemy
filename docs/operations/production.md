@@ -52,6 +52,8 @@ Keep raw logs and signature material outside Git. Stage only redacted reports in
 
 Each product uses exactly `contract`, `correctness`, `security`, `performance`, `recovery` and `packaging`. The suite uses `integration`, `canary`, `compatibility`, `support` and `approval`. Each entry holds `result` equal to `pass`, a relative `report` path under the evidence directory and the file's `sha256`. Keep summaries between 1 byte and 1 MiB. Reference archived test runs and signed provenance from the reports. The preflight checks local structure and hashes only. Human reviewers must inspect results. Protected automation must verify package contents, source binding, signatures, authorized identities and provenance independently.
 
+Use `make status` for the fraction of stories completed. Run `make release-check` during preparation to see all open story IDs and the first blocker for each evidence record together. Manifest fields must be unique. Report paths must be relative, with no parent traversal or symbolic links. Supply the evidence directory itself as a real directory.
+
 **Final order**
 
 1. Freeze the candidate commit and keep subsequent evidence bookkeeping separate. Resolve all product blockers, assign support roles and obtain the external decisions.

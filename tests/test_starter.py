@@ -222,6 +222,45 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             self.verify()
 
+    def test_preflight_reports_concurrent_blockers_without_echoing_inputs(self):
+        self.stories[0] = replace(self.stories[0], status="open")
+        (self.directory / "paradox.json").unlink()
+        (self.directory / "blackbox-security.txt").write_text("changed")
+        path = self.directory / "synapse.json"
+        obj = json.loads(path.read_text())
+        obj["approved_utc"] = "private-value"
+        path.write_text(json.dumps(obj))
+        with self.assertRaises(ValueError) as failure:
+            self.verify()
+        message = str(failure.exception)
+        for reason in (self.stories[0].story_id, "paradox", "blackbox", "hash mismatch", "synapse"):
+            self.assertIn(reason, message)
+        self.assertNotIn("private-value", message)
+
+    def test_ambiguous_nested_result_blocks(self):
+        path = self.directory / "suite.json"
+        path.write_text(path.read_text().replace('"result": "pass"', '"result":"fail","result":"pass"', 1))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.verify()
+
+    def test_only_direct_relative_report_paths_are_allowed(self):
+        path = self.directory / "suite.json"
+        obj = json.loads(path.read_text())
+        entry = obj["checks"]["support"]
+        nested = self.directory / "reports"
+        nested.mkdir()
+        report = nested / entry["report"]
+        (self.directory / report.name).rename(report)
+        (self.directory / "alias").symlink_to(nested, target_is_directory=True)
+        for reference in (str(report), f"alias/{report.name}", f"reports/../reports/{report.name}"):
+            entry["report"] = reference
+            path.write_text(json.dumps(obj))
+            with self.subTest(reference=reference), self.assertRaisesRegex(ValueError, "invalid report"):
+                self.verify()
+        entry["report"] = f"reports/{report.name}"
+        path.write_text(json.dumps(obj))
+        self.verify()
+
     def test_changed_report_blocks(self):
         (self.directory / "synapse-security.txt").write_text("changed")
         with self.assertRaisesRegex(ValueError, "hash mismatch"):

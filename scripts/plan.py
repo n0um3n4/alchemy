@@ -34,9 +34,13 @@ class Story:
     prerequisites: str = ""
 
 
+class ValidationError(ValueError):
+    """A diagnostic suitable for the local preflight report."""
+
+
 def require(ok, message):
     if not ok:
-        raise ValueError(message)
+        raise ValidationError(message)
 
 
 def collect(root=ROOT):
@@ -116,11 +120,18 @@ def write_csv(stories, path):
         w.writerows(asdict(s) for s in stories)
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    require(len(fields) == len(pairs), "duplicate evidence field")
+    return fields
+
+
 def verify_evidence(directory, component):
     """Validate reviewed report inventory and hashes. Signing is a separate external control."""
     manifest = directory / f"{component}.json"
-    require(manifest.is_file() and not manifest.is_symlink(), f"{component} evidence missing")
-    data = json.loads(manifest.read_text())
+    require(not directory.is_symlink() and not manifest.is_symlink() and manifest.is_file(),
+            "evidence missing or linked")
+    data = json.loads(manifest.read_text(encoding="utf8"), object_pairs_hook=unique_fields)
     require(data["component"] == component, "wrong evidence component")
     require(re.fullmatch(r"[0-9a-f]{64}", data["build_sha256"]), "bad build digest")
     require(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", data["commit"]), "bad source ID")
@@ -130,23 +141,43 @@ def verify_evidence(directory, component):
     when = datetime.fromisoformat(data["approved_utc"].replace("Z", "+00:00"))
     require(when.tzinfo is not None and when <= datetime.now(timezone.utc), "invalid approval time")
     required = GLOBAL if component == "suite" else CHECKS
-    require(set(data["checks"]) == required, "wrong check set")
+    require(isinstance(data["checks"], dict) and set(data["checks"]) == required, "wrong check set")
+    if component == "suite":
+        require(isinstance(data["packages"], dict) and set(data["packages"]) == set(PRODUCTS.values()),
+                "wrong package set")
     for check, entry in data["checks"].items():
         require(entry["result"] == "pass", f"{check} failed")
-        file = directory / entry["report"]
-        require(file.resolve().is_relative_to(directory.resolve()) and file.is_file()
-                and not file.is_symlink() and 0 < file.stat().st_size <= 1_048_576, "invalid report")
+        path = Path(entry["report"])
+        require(not path.is_absolute() and ".." not in path.parts, "invalid report")
+        file = directory
+        for part in path.parts:
+            file /= part
+            require(not file.is_symlink(), "invalid report")
+        require(file.is_file() and 0 < file.stat().st_size <= 1_048_576, "invalid report")
         require(hashlib.sha256(file.read_bytes()).hexdigest() == entry["sha256"], "report hash mismatch")
     return data
 
 
 def release(stories, directory):
     pending = [s.story_id for s in stories if s.status != "done"]
-    require(not pending, f"{len(pending)} stories open, starting with {', '.join(pending[:4])}")
-    services = {p: verify_evidence(directory, p) for p in PRODUCTS.values()}
-    suite = verify_evidence(directory, "suite")
-    require(all(p["commit"] == suite["commit"] for p in services.values()), "different source revisions")
-    require(suite["packages"] == {p: s["build_sha256"] for p, s in services.items()}, "wrong package set")
+    blockers = []
+    if pending:
+        blockers.append(f"{len(pending)} stories open ({', '.join(pending)})")
+    records = {}
+    for name in [*PRODUCTS.values(), "suite"]:
+        try:
+            records[name] = verify_evidence(directory, name)
+        except ValidationError as exc:
+            blockers.append(f"{name} {exc}")
+        except (ValueError, TypeError, KeyError, OSError, AttributeError, RecursionError, OverflowError):
+            blockers.append(f"{name} malformed or unreadable evidence")
+    if len({record["commit"] for record in records.values()}) > 1:
+        blockers.append("different source revisions")
+    if suite := records.get("suite"):
+        for name, digest in suite["packages"].items():
+            if name in records and records[name]["build_sha256"] != digest:
+                blockers.append(f"{name} wrong package digest")
+    require(not blockers, "\nBLOCKED  ".join(blockers))
     print("Evidence inventory matches. External signature and release review still required.")
 
 
@@ -173,8 +204,11 @@ def main():
     elif args.command == "status":
         for gate in sorted(set(s.gate for s in stories)):
             group = [s for s in stories if s.gate == gate]
-            print(f'{gate}   {sum(s.status=="done" for s in group):2d}/{len(group):2d} done   '
+            done = sum(s.status == "done" for s in group)
+            print(f'{gate}   {done:2d}/{len(group):2d} done  {done/len(group):6.1%}   '
                   f'{next(s.title for s in group if s.component == "suite")}')
+        done = sum(s.status == "done" for s in stories)
+        print(f"All  {done}/{len(stories)} done  {done/len(stories):6.1%}   Roadmap stories")
     else:
         release(stories, ROOT / "planning/evidence")
 
