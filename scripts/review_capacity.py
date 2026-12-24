@@ -2,6 +2,7 @@
 from hashlib import sha256
 from math import ceil, isfinite
 
+from bench_entropy_qualification import FIXTURE_SHA256
 from package_candidates import require
 from test_blackbox_accuracy import CORPUS_SHA256, REVISION, SEED, corpus, encode, score
 
@@ -100,3 +101,45 @@ def blackbox(report):
     require(p95 == report["reader_p95_ms"] < 250, "Blackbox page latency mismatch")
     return {"queries": len(queries), "p95_ms": p95, "peak_reader_rss_kib": readers["peak_rss_kib"],
             "cold_seconds": [trial["elapsed_seconds"] for trial in report["cold"]]}
+
+
+def entropy(report):
+    reference(report)
+    cold, warm = report["cold_trials"], report["warm_queries"]
+    require(report["passed"] is True and report["fixture_sha256"] == FIXTURE_SHA256
+            and report["fixture_bytes"] == 50 * 1024**2
+            and report["fixture_shape"] == {"files": 5000, "modules": 10000, "edges": 40000}
+            and len(cold) == 30 and len(warm) == len({query["report_id"] for query in warm}) == 100
+            and report["warmup_requests"] == 4, "Incomplete Entropy fixture or coverage")
+    for i, query in enumerate(warm):
+        require(query["diff_id"] == f"edit{i % 2}" and query["affected_nodes"] == 98,
+                "Unexpected impact query")
+    cold_p95 = quantiles(row["elapsed_ms"] for row in cold)["p95"]
+    warm_p95 = quantiles(row["elapsed_ms"] for row in warm)["p95"]
+    peak = max(row["peak_rss_kib"] for row in cold)
+    require(peak == report["cold_peak_rss_kib"] <= 1024**2 and all(row["peak_rss_kib"] > 0 for row in cold)
+            and cold_p95 == report["cold_p95_ms"] <= 15_000 and warm_p95 == report["warm_p95_ms"] <= 250,
+            "Unexpected Entropy performance")
+    return {"cold_p95_ms": cold_p95, "warm_p95_ms": warm_p95, "cold_peak_rss_kib": peak}
+
+
+def entropy_soak(report):
+    waves = report["waves"]
+    cancel = report["cancellation"]["cancel_delay_ms"]
+    require(report["passed"] is True and report["fixture_sha256"] == FIXTURE_SHA256
+            and report["target_seconds"] == 3600 and measured(report["elapsed_seconds"])
+            and report["elapsed_seconds"] >= 3600
+            and report["admission"] == {"accepted": 4, "refused_busy": 8, "excess_queued": 0}
+            and measured(cancel) and cancel <= 2000 and report["cancellation"]["callback_poll"] == 80,
+            "Incomplete Entropy pressure drill")
+    for i, wave in enumerate(waves):
+        diff = "rust_edit" if i % 3 == 2 else f"edit{i % 2}"
+        require(wave["diff_id"] == diff and len(wave["latency_ms"]) == 4
+                and all(map(measured, wave["latency_ms"])) and 0 < wave["peak_rss_kib"] <= 1024**2,
+                "Incomplete Entropy wave")
+    # Two anchor impact reports precede the mixed workload.
+    require(len(waves) >= 3 and len({row["report_id"] for row in waves}) == len(waves)
+            and report["sealed_reports"] == len(waves) + 2 and report["published_after_stop"] == 0
+            and report["peak_rss_kib"] == max(row["peak_rss_kib"] for row in waves),
+            "Inconsistent Entropy soak totals")
+    return {"waves": len(waves), "cancel_ms": cancel, "peak_rss_kib": report["peak_rss_kib"]}

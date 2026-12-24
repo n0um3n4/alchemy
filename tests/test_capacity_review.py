@@ -60,3 +60,40 @@ class CapacityTests(unittest.TestCase):
             row["elapsed_ms"] = 250
         with self.assertRaisesRegex(ValueError, "latency"):
             review.blackbox(report | {"reader_p95_ms": 250})
+
+
+class EntropyTests(unittest.TestCase):
+    def test_scale_thresholds_apply_to_distinct_queries(self):
+        cold = [{"elapsed_ms": 15_000, "peak_rss_kib": 1024**2} for _ in range(30)]
+        warm = [{"diff_id": f"edit{i % 2}", "report_id": f"r{i}", "elapsed_ms": 250, "affected_nodes": 98}
+                for i in range(100)]
+        report = runner() | {"fixture_sha256": review.FIXTURE_SHA256, "fixture_bytes": 50 * 1024**2,
+                             "fixture_shape": {"files": 5000, "modules": 10000, "edges": 40000},
+                             "warmup_requests": 4, "cold_trials": cold, "warm_queries": warm,
+                             "cold_peak_rss_kib": 1024**2, "cold_p95_ms": 15_000, "warm_p95_ms": 250}
+        review.entropy(report)
+        for change in ({"cold_trials": cold[:-1]}, {"warm_queries": warm[:-1] + [warm[1]]},
+                       {"cold_p95_ms": 14_999}, {"fixture_sha256": "stale"}):
+            with self.assertRaises(ValueError):
+                review.entropy(report | change)
+        for row in warm[:6]:
+            row["elapsed_ms"] = 251
+        with self.assertRaises(ValueError):
+            review.entropy(report | {"warm_p95_ms": 251})
+
+    def test_wave_admission_publication_and_cancellation(self):
+        waves = [{"diff_id": name, "report_id": name, "latency_ms": [1] * 4, "peak_rss_kib": 123}
+                 for name in ("edit0", "edit1", "rust_edit")]
+        report = {"passed": True, "fixture_sha256": review.FIXTURE_SHA256, "elapsed_seconds": 3600,
+                  "target_seconds": 3600, "admission": {"accepted": 4, "refused_busy": 8, "excess_queued": 0},
+                  "cancellation": {"cancel_delay_ms": 2000, "callback_poll": 80}, "waves": waves,
+                  "sealed_reports": 5, "published_after_stop": 0, "peak_rss_kib": 123}
+        review.entropy_soak(report)
+        for change in ({"admission": report["admission"] | {"excess_queued": 1}},
+                       {"cancellation": report["cancellation"] | {"cancel_delay_ms": 2001}},
+                       {"published_after_stop": 1}, {"sealed_reports": 4}, {"elapsed_seconds": 3599}):
+            with self.assertRaises(ValueError):
+                review.entropy_soak(report | change)
+        waves[-1]["latency_ms"].pop()
+        with self.assertRaises(ValueError):
+            review.entropy_soak(report)
