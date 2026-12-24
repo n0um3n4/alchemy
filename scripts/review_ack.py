@@ -108,3 +108,53 @@ def capacity(report, image):
         require(report["summaries"][backend] == summary, "Reported summary differs from observations")
         results[backend] = {**summary, "controller_peak_rss_kib": peak, **{key: data[key] for key in cold}}
     return results
+
+
+def check_audit(audit, size):
+    require(audit["runs_reconciled"] == size and audit["mismatched_runs"] == []
+            and all(natural(audit[key]) and audit[key] == 0 for key in ("active_leases", "connections")),
+            "Incomplete reconciliation or leaked resources")
+
+
+def check_restart(row, index, seen):
+    run = row["run_id"]
+    require(isinstance(run, str) and run and run not in seen, "Repeated interrupted run")
+    seen.add(run)
+    before = index % 4 < 2
+    require(row["backend"] == BACKENDS[index % 2] and row["phase"] == ("running" if before else "reconciling"),
+            "Incorrect interruption boundary")
+    expected = [1, 0, 0] if before else [1, 1, 1]
+    check_counts(row["database_counts"], expected)
+    check_counts(row["expected_counts"], expected)
+    require(row["status"] == {"run_id": run, "state": "failed", "attempt_count": 0}
+            and row["failure_code"] == "needs_review", "Unobserved outcome must remain unresolved")
+    require(natural(row["recovery_ms"]) and row["recovery_ms"] <= 60_000
+            and all(natural(row[key]) and row[key] == 0 for key in ("open_connections", "remaining_queues")),
+            "Interrupted run exceeded recovery or cleanup limits")
+
+
+def soak(report, image):
+    check_build(report, image)
+    elapsed = report["elapsed_seconds"]
+    require(report["smoke"] is False and report["passed"] is True and "failure" not in report
+            and report["target_seconds"] == 7200 and report["target_restarts"] == len(report["restarts"]) == 20
+            and type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 7200,
+            "Incomplete two-hour soak")
+    seen = set()
+    for index, row in enumerate(report["restarts"]):
+        check_restart(row, index, seen)
+    # Each consecutive pair of waves covers both backends for one boundary.
+    rows = report["cases"]
+    require(len(rows) >= 16 and len(rows) % 2 == 0, "Missing soak coverage")
+    expected = {(wave, variant) for wave in range(len(rows) // 2) for variant in range(2)}
+    for row in rows:
+        cell = check_run(row, seen)
+        wave, variant = row["seed"], cell % 2
+        require((wave, variant) in expected and row["key"] == f"wave_{wave}_{variant}"
+                and row["backend"] == BACKENDS[wave % 2] and cell // 2 == wave // 2 % 4
+                and natural(row["elapsed_ms"]), "Invalid soak wave")
+        expected.remove((wave, variant))
+    check_audit(report["audit"], len(seen))
+    times = [row["recovery_ms"] for row in report["restarts"]]
+    return {"elapsed_seconds": elapsed, "completed": len(rows), "interrupted": len(times),
+            "minimum_recovery_ms": min(times), "maximum_recovery_ms": max(times), "reconciled": len(seen)}

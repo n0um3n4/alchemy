@@ -69,3 +69,55 @@ class CapacityTests(unittest.TestCase):
             mutate(report)
             with self.subTest(change=mutate.__code__.co_firstlineno), self.assertRaises(ValueError):
                 review.capacity(report, IMAGE)
+
+
+def restart(index):
+    run = f"interrupted_{index}"
+    before = index % 4 < 2
+    return {"backend": review.BACKENDS[index % 2], "phase": "running" if before else "reconciling",
+            "run_id": run, "status": {"run_id": run, "state": "failed", "attempt_count": 0},
+            "failure_code": "needs_review", "recovery_ms": 60_000, "open_connections": 0,
+            "remaining_queues": 0, "expected_counts": [1, 0, 0] if before else [1, 1, 1],
+            "database_counts": [1, 0, 0] if before else [1, 1, 1]}
+
+
+def audit(size):
+    return {"runs_reconciled": size, "active_leases": 0, "connections": 0, "mismatched_runs": []}
+
+
+def soak():
+    rows = [dict(case(wave // 2 * 2 + i, wave, f"case_{wave}_{i}"),
+                 key=f"wave_{wave}_{i}", backend=review.BACKENDS[wave % 2])
+            for wave in range(8) for i in range(2)]
+    return {"source_commit": IMAGE["source_commit"], "passed": True, "smoke": False,
+            "build_sha256": {"controller": IMAGE["controller_sha256"], "worker": IMAGE["worker_sha256"]},
+            "target_seconds": 7200, "elapsed_seconds": 7200.125, "target_restarts": 20, "cases": rows,
+            "restarts": [restart(i) for i in range(20)], "audit": audit(36)}
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_both_phases_of_each_backend_and_inclusive_recovery_limit(self):
+        report = soak()
+        report["cases"].reverse()
+        result = review.soak(report, IMAGE)
+        self.assertEqual(result["maximum_recovery_ms"], 60_000)
+        self.assertEqual(result["interrupted"], 20)
+
+    def test_stale_or_missing_records_block_recovery(self):
+        for mutate in (
+            lambda r: r.update(elapsed_seconds=7199.99),
+            lambda r: r.update(elapsed_seconds=float("inf")),
+            lambda r: r["cases"].pop(),
+            lambda r: r["restarts"].pop(),
+            lambda r: r["restarts"][3].update(expected_counts=[1, 0, 0], database_counts=[1, 0, 0]),
+            lambda r: r["restarts"][2]["status"].update(state="completed"),
+            lambda r: r["restarts"][0].update(recovery_ms=60_001),
+            lambda r: r["restarts"][4].update(run_id="case_0_0"),
+            lambda r: r["restarts"][1].update(remaining_queues=1),
+            lambda r: r["audit"].update(runs_reconciled=35),
+            lambda r: r["audit"].update(mismatched_runs=["missing"]),
+        ):
+            report = soak()
+            mutate(report)
+            with self.subTest(change=mutate.__code__.co_firstlineno), self.assertRaises(ValueError):
+                review.soak(report, IMAGE)
