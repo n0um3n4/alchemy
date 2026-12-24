@@ -54,6 +54,8 @@ Idempotent   1 durable effect(s)   satisfied     0 duplicate finding(s)
 
 Use `make ci` for the starter workflow, including release-mode Rust tests and a backlog freshness check. The [GitHub Actions workflow](.github/workflows/ci.yml) runs on pushes to main, pull requests and manual dispatch. CI must expand as each milestone lands.
 
+Use `make test-canary` to rehearse rollout decisions offline with a virtual clock. The [rehearsal record](docs/engineering/m6-rehearsal.md) also links the package transfer and isolated installation checks.
+
 **Release preflight** `make release-check` intentionally returns a nonzero status while any story or required evidence is missing. Its checks are local and cannot authorize deployment. Read [the release runbook](docs/operations/production.md) for the separate signature, canary and review requirements.
 
 ## License

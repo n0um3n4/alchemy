@@ -30,5 +30,6 @@ Use the [roadmap](../ROADMAP.md) for sequencing and each product plan for detail
 - [Prototype capability policy](engineering/capabilities.md)
 - [Contribution workflow](../CONTRIBUTING.md) and [agent guidance](../AGENTS.md)
 - [RFC template](templates/RFC.md) and [ADR template](templates/ADR.md)
+- [M5 qualification evidence](engineering/m5-evidence.md) and [offline release rehearsal](engineering/m6-rehearsal.md)
 - [Safety and disclosure](../SECURITY.md) and [release evidence](operations/production.md)
 - [First implementation sprint](engineering/first-sprint.md) and [offline example](../examples/duplication/README.md)

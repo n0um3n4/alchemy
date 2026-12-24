@@ -146,6 +146,8 @@ Entry requires M4. Finish ACK-3, PAR-3, BBX-3, ENT-3 and SYN-3, including their 
 
 Entry requires M5 and a release owner who can pause the rollout.
 
+[Offline rehearsal results](docs/engineering/m6-rehearsal.md) cover package transfers and simulated rollout decisions while M5 remains open.
+
 - [ ] **M6.1** As an operator, I can control the rollout and halt it safely.
   - Stage signed candidates in an isolated pool and then a second approved pool. Observe a 24-hour canary with recurring synthetic workloads and verify every abort condition using a drill. Preserve the stable recovery baseline.
 - [ ] **M6.2** As a user, I can verify the exact distribution and its support scope.
