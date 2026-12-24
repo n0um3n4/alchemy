@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "scripts"), *sys.path]):
     from scripts import review_m5 as review
@@ -145,3 +145,42 @@ class IntegrationTests(unittest.TestCase):
         data["trials"][10]["ackcident"]["naive"]["database"]["effects"] = 1
         with self.assertRaises(ValueError):
             review.check_acceptance(data)
+
+
+class HandoffTests(unittest.TestCase):
+    def test_missing_profile_and_wrong_supplement_fail(self):
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            review.installs(None, {"installs": [], "scope_pairs": 0}, {})
+        other = Mock(spec=review.Inventory)
+        other.load.return_value = {"candidate_commit": "another"}
+        with self.assertRaisesRegex(ValueError, "Unrelated"):
+            review.handoff(None, other, {"commit": "candidate"}, {})
+
+    def test_synapse_requires_the_same_terminal_run_and_both_scopes(self):
+        denial = {"tool": "synapse_status", "rejected_references": 2,
+                  "matched_error": {"code": "unavailable_reference", "retry": "resolve_reference"}}
+        report = {"tool": "synapse_submit", "result": {"state": "queued", "run_id": "one"},
+                  "terminal": {"state": "succeeded", "attempt_count": 4, "run_id": "one"},
+                  "authority": {"workspace": denial, "actor": denial}}
+        self.assertEqual(review.check_install("synapse", report), 2)
+        for change in ({"terminal": report["terminal"] | {"run_id": "another"}},
+                       {"authority": {"workspace": denial}},
+                       {"authority": report["authority"] | {"actor": denial | {"rejected_references": 1}}}):
+            with self.assertRaises(ValueError):
+                review.check_install("synapse", report | change)
+
+    def test_scan_requires_the_recorded_advisories_and_matching_package_scope(self):
+        package = "pkg:hex/example@1.0"
+        packages = {package: {"ackcident": "a", "synapse": "b"}}
+        suite = {"commit": "source", "build_sha256": "digest"}
+        scan = {"source_commit": "source", "manifest_sha256": "digest", "database": review.OSV,
+                "scan_completed": True, "component_count": 1, "queried_purls": [package],
+                "public_advisories": {package: [{"id": "example-01"}]}}
+        scope = scan | {"matched_packages": packages}
+        result = review.advisory_scope(scan, scope, packages, suite)
+        self.assertEqual(result["recorded_advisories"][0]["affected"], ["ackcident", "synapse"])
+        for change in ({"scan_completed": False}, {"queried_purls": []}, {"manifest_sha256": "old"},
+                       {"matched_packages": {package: {"ackcident": "a"}}},
+                       {"matched_packages": {}, "public_advisories": {}}):
+            with self.assertRaises(ValueError):
+                review.advisory_scope(scan, scope | change, packages, suite)

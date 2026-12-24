@@ -2,11 +2,12 @@
 from pathlib import Path, PurePosixPath
 import re
 
+from check_candidate_advisories import OSV, packages_by_component
 from check_candidate_provenance import INTEGRATION_WORKFLOW, PACKAGE_WORKFLOW, verify_subject
 from demo import checked_json
 from package_candidates import MANIFEST, PRODUCT_FILES, REVISION, checksum, require, verify
 from plan import CHECKS
-from rehearse_installs import PROFILES, executable_digests
+from rehearse_installs import PROFILES, executable_digests, validate_install
 
 
 class Inventory:
@@ -194,3 +195,84 @@ def integration(bundle, suite, manifest, hosted):
         require(report["protocol_versions"] == list(PROFILES)
                 and all(report[key] == value for key, value in sizes.items()), "Wrong integration profile")
     return {**sizes, "hosted_binary_differences": differences}
+
+
+def check_install(product, report):
+    tool, expected = {
+        "ackcident": ("ackcident_run", {"state": "admitted"}),
+        "synapse": ("synapse_submit", {"state": "queued"}),
+        "blackbox": ("blackbox_investigate", {"finding_count": 1}),
+        "entropy": ("entropy_impact", {"coverage": "complete", "unresolved_edges": 0}),
+        "paradox": ("paradox_check", {"verdict": "violated"}),
+    }[product]
+    require(report["tool"] == tool and all(report["result"][k] == v for k, v in expected.items()),
+            "Missing or unexpected installation result")
+    if product in ("ackcident", "synapse"):
+        terminal = report["terminal"]
+        state, attempts = ("completed", 1) if product == "ackcident" else ("succeeded", 4)
+        require(terminal["run_id"] == report["result"]["run_id"] and terminal["state"] == state
+                and terminal["attempt_count"] == attempts, "Unfinished installation run")
+        tool = f"{product}_status"
+    scopes = ("workspace", "actor") if product == "synapse" else ("workspace",)
+    denied = {"tool": tool, "rejected_references": 2,
+              "matched_error": {"code": "unavailable_reference", "retry": "resolve_reference"}}
+    require(report["authority"] == {scope: denied for scope in scopes}, "Incomplete reference denial check")
+    return len(scopes)
+
+
+def installs(supplement, index, manifest):
+    required = {(product, version) for product in PRODUCT_FILES for version in PROFILES}
+    pairs = 0
+    for item in index["installs"]:
+        product, version = item["product"], item["version"]
+        require((product, version) in required, "Unexpected or repeated installation")
+        required.remove((product, version))
+        package = manifest["packages"][product]
+        require(item["package"] == package["sha256"], "Installation index has a different package")
+        ref = {"path": item["report"], "sha256": item["sha256"]}
+        name = supplement.reference(ref, f"{version}/{product}.json")
+        report = validate_install((supplement.root / name).read_bytes(), product, version, package)
+        pairs += check_install(product, report)
+    require(not required and pairs == index["scope_pairs"], "Incomplete package or scope coverage")
+    return {"installs": len(index["installs"]), "scope_pairs": pairs}
+
+
+def advisory_scope(scan, scope, packages, suite):
+    # The archived scans ran minutes apart. Both must cover the packaged SBOMs.
+    for record in (scan, scope):
+        require(record["source_commit"] == suite["commit"] and record["manifest_sha256"] == suite["build_sha256"]
+                and record["database"] == OSV and record["scan_completed"] is True
+                and record["component_count"] == len(packages) and record["queried_purls"] == sorted(packages),
+                "Incomplete advisory scan or wrong package set")
+    advisories = scope["public_advisories"]
+    require(advisories == scan["public_advisories"] and advisories.keys() <= packages.keys()
+            and scope["matched_packages"] == {purl: packages[purl] for purl in advisories},
+            "Advisory results disagree with the inventory")
+    findings = []
+    for purl, rows in sorted(advisories.items()):
+        require(rows and all(re.fullmatch("[A-Za-z0-9_-]{1,100}", row["id"]) for row in rows),
+                "Invalid advisory identifier")
+        findings.append({"component": purl, "affected": sorted(packages[purl]),
+                         "ids": sorted(row["id"] for row in rows)})
+    return {"components": len(packages), "recorded_advisories": findings}
+
+
+def handoff(bundle, supplement, suite, manifest):
+    index = supplement.load("index.json")
+    require(index["candidate_commit"] == suite["commit"] and index["manifest_sha256"] == suite["build_sha256"]
+            and index["inventory_sha256"] == bundle.pin
+            and index["provenance_sha256"] == supplement.files["offline.json"], "Unrelated handoff supplement")
+    proof = supplement.load("offline.json")
+    require(proof["source_commit"] == suite["commit"] and proof["passed"] is True
+            and set(proof["archives"]) == set(PRODUCT_FILES)
+            and all(item["passed"] is True and item["verified_sha256"] == suite["packages"][name]
+                    for name, item in proof["archives"].items()), "Wrong installation provenance")
+    for key, record in (("candidate_manifest", suite["package_sets"]["candidate"]),
+                        ("integration_manifest", suite["hosted_integration"])):
+        check = proof["attestations"][key]
+        require(check["passed"] is True and check["subject_sha256"] == record["manifest"]["sha256"]
+                and check["bundle_sha256"] == record["attestation"]["sha256"], "Different handoff attestation")
+    packages = packages_by_component(bundle.root / "packages/candidate", manifest)
+    return {**installs(supplement, index, manifest),
+            **advisory_scope(supplement.load("candidate-advisories.json"),
+                             supplement.load("advisory-scope.json"), packages, suite)}
