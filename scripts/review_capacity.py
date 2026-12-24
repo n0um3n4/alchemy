@@ -1,6 +1,8 @@
 """Recompute M5 capacity checks from frozen reports without starting a server."""
+from collections import Counter
 from hashlib import sha256
-from math import ceil, isfinite
+from math import ceil, isclose, isfinite
+import re
 
 from bench_entropy_qualification import FIXTURE_SHA256
 from package_candidates import require
@@ -143,3 +145,98 @@ def entropy_soak(report):
             and report["peak_rss_kib"] == max(row["peak_rss_kib"] for row in waves),
             "Inconsistent Entropy soak totals")
     return {"waves": len(waves), "cancel_ms": cancel, "peak_rss_kib": report["peak_rss_kib"]}
+
+
+# The frozen generator alternates the expected labels by history number.
+WORKLOADS = {
+    "reservation": (2000, 95, 150, ("violated", "duplicate_effect"), ("satisfied", "no_duplicate")),
+    "register": (2000, 95, 250, ("satisfied", "legal_order"), ("violated", "no_legal_order")),
+    "overlap": (200, 99, 2500, ("inconclusive", "budget_exhausted"), ("satisfied", "legal_order")),
+}
+
+
+def publications(count):
+    return {"verdicts": count, "verdict_analyses": count, "verdict_timings": count}
+
+
+def verdicts(kind, group, seen):
+    size, rank, limit, even, odd = WORKLOADS[kind]
+    model = "reservation_once_v1" if kind == "reservation" else "register_v1"
+    labels = {f"history_{kind}_{i}": odd if i % 2 else even for i in range(size)}
+    counts, inputs = Counter(), {}
+    for row in group["samples"]:
+        history, observed = row["history_id"], row["observed"]
+        require(history in labels and row["correct"] is True and row["durable"] is True
+                and tuple(row["expected"]) == (observed["verdict"], observed["reason"]) == labels.pop(history)
+                and observed["model"] == row["model"] == model and observed["verdict_id"] not in seen,
+                "Incorrect, repeated or missing Paradox result")
+        require(0 <= row["expanded_states"] <= 100_000 and 0 <= row["scratch_bytes"] <= 64 * 1024**2
+                and all(re.fullmatch("[0-9a-f]{64}", row[key]) for key in ("history_sha256", "artifact_sha256")),
+                "Invalid analysis counters or digests")
+        inputs[history] = row["history_sha256"]
+        seen.add(observed["verdict_id"])
+        counts[observed["verdict"]] += 1
+    timings = quantiles(row["elapsed_ms"] for row in group["samples"])
+    passed = timings[f"p{rank}"] < limit
+    require(not labels and group["incorrect"] == 0 and group["verdicts"] == dict(counts)
+            and group["target_ms"] == limit and group["target_percentile"] == rank
+            and group["latency_ms"] == timings and group["passed"] is passed, "Incorrect Paradox summary")
+    return inputs, timings[f"p{rank}"], passed
+
+
+def cancellations(data):
+    times = quantiles(data["samples_ms"])
+    require(len(data["samples_ms"]) == 100 and data["latency_ms"] == times and times["p99"] < 100
+            and data["concurrency"] == 4 and data["publications"] == publications(0)
+            and data["active_permits_after_waves"] == 0 and data["passed"] is True, "Incomplete cancellation")
+    return times["p99"]
+
+
+def campaign(report):
+    reference(report)
+    require(report["concurrency"] == 4 and report["quantile_method"] == "nearest rank"
+            and [trial["seed"] for trial in report["trials"]] == [519447, 519448, 519449],
+            "Incorrect trial coverage")
+    inputs, trials, seen = [], [], set()
+    for trial in report["trials"]:
+        warm, groups = trial["warmup"], trial["workloads"]
+        require(warm["elapsed_seconds"] >= 60 and warm["requests"] > 0 and groups.keys() == WORKLOADS.keys(),
+                "Short warmup or missing workload")
+        results = {kind: verdicts(kind, group, seen) for kind, group in groups.items()}
+        inputs.append({kind: data[0] for kind, data in results.items()})
+        cancel = trial["cancellation"]
+        peak = max(warm["peak_rss_kib"], cancel["peak_rss_kib"],
+                   *(max(group["batch_peaks_kib"]) for group in groups.values()))
+        passed = all(data[2] for data in results.values())
+        require(0 < peak == trial["peak_rss_kib"] < 512 * 1024 and trial["passed"] is passed,
+                "Incorrect trial memory or status")
+        trials.append({"seed": trial["seed"], "passed": passed, "peak_rss_kib": peak,
+                       "reservation_p95_ms": results["reservation"][1], "register_p95_ms": results["register"][1],
+                       "overlap_p99_ms": results["overlap"][1], "cancel_p99_ms": cancellations(cancel)})
+    require(report["passed"] is all(t["passed"] for t in trials), "Incorrect campaign status")
+    return inputs, trials
+
+
+def paradox(hosted, comparison):
+    reference_inputs, trials = campaign(hosted)
+    local_inputs, local = campaign(comparison)
+    require(reference_inputs == local_inputs and hosted["passed"] is True, "Unequal or failed reference workload")
+    return {"reference": trials, "two_core_comparison": local}
+
+
+def paradox_soak(report):
+    segments = report["segments"]
+    require(report["passed"] is True and report["target_seconds"] == 7200 and report["elapsed_seconds"] >= 7200
+            and isclose(sum(part["seconds"] for part in segments), report["elapsed_seconds"]),
+            "Short Paradox soak")
+    for part in segments:
+        total, cancelled, retained = part["calls"], part["cancelled"], part["uncancelled"]
+        require(0 < total == cancelled * 10 == retained + cancelled and part["seconds"] > 0
+                and len(part["cancellation_drains"]) * 2 == cancelled
+                and part["stored_rows"] == publications(retained) and sum(part["verdicts"].values()) == retained,
+                "Inconsistent Paradox soak publications")
+    restart = report["restart"]
+    require(restart["after_kill"] == publications(0) and restart["after_retry"] == publications(1)
+            and restart["retry"]["verdict"] == "violated" and restart["retry"]["reason"] == "duplicate_effect",
+            "Invalid Paradox restart observations")
+    return {key: sum(part[key] for part in segments) for key in ("calls", "cancelled", "uncancelled")}

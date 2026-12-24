@@ -97,3 +97,53 @@ class EntropyTests(unittest.TestCase):
         waves[-1]["latency_ms"].pop()
         with self.assertRaises(ValueError):
             review.entropy_soak(report)
+
+
+class ParadoxTests(unittest.TestCase):
+    def test_relabeling_a_budget_exit_does_not_pass(self):
+        rows = []
+        for i in range(200):
+            label, reason = ("satisfied", "legal_order") if i % 2 else ("inconclusive", "budget_exhausted")
+            rows.append({"history_id": f"history_overlap_{i}", "expected": [label, reason],
+                         "model": "register_v1", "durable": True, "correct": True, "elapsed_ms": 5,
+                         "expanded_states": 24 if i % 2 else 100000, "scratch_bytes": 4096,
+                         "history_sha256": "a" * 64, "artifact_sha256": "b" * 64,
+                         "observed": {"verdict_id": f"v{i}", "verdict": label, "reason": reason,
+                                      "model": "register_v1"}})
+        group = {"samples": rows, "target_percentile": 99, "target_ms": 2500, "incorrect": 0,
+                 "verdicts": {"satisfied": 100, "inconclusive": 100}, "passed": True,
+                 "latency_ms": {"p50": 5, "p95": 5, "p99": 5}}
+        self.assertTrue(review.verdicts("overlap", group, set())[2])
+        for row in rows[:3]:
+            row["elapsed_ms"] = 2500
+        with self.assertRaisesRegex(ValueError, "summary"):
+            review.verdicts("overlap", group, set())
+        group["latency_ms"]["p99"] = 2500
+        group["passed"] = False
+        self.assertFalse(review.verdicts("overlap", group, set())[2])
+        rows[0]["expected"] = ["satisfied", "legal_order"]
+        rows[0]["observed"].update(verdict="satisfied", reason="legal_order")
+        with self.assertRaisesRegex(ValueError, "result"):
+            review.verdicts("overlap", group, set())
+
+    def test_cancellations_require_permit_release_and_zero_publications(self):
+        data = {"samples_ms": [3] * 100, "latency_ms": {"p50": 3, "p95": 3, "p99": 3}, "passed": True,
+                "concurrency": 4, "publications": review.publications(0), "active_permits_after_waves": 0}
+        self.assertEqual(review.cancellations(data), 3)
+        for change in ({"active_permits_after_waves": 1}, {"samples_ms": [3] * 99},
+                       {"publications": review.publications(0) | {"verdicts": 1}}):
+            with self.assertRaises(ValueError):
+                review.cancellations(data | change)
+
+    def test_only_the_retry_may_publish(self):
+        part = {"calls": 20, "cancelled": 2, "uncancelled": 18, "stored_rows": review.publications(18),
+                "seconds": 3600, "cancellation_drains": [{}], "verdicts": {"satisfied": 18}}
+        restart = {"after_kill": review.publications(0), "after_retry": review.publications(1),
+                   "retry": {"verdict": "violated", "reason": "duplicate_effect"}}
+        report = {"target_seconds": 7200, "elapsed_seconds": 7200, "passed": True,
+                  "segments": [part, part], "restart": restart}
+        self.assertEqual(review.paradox_soak(report)["uncancelled"], 36)
+        for change in ({"segments": [part]}, {"segments": [part, part | {"cancelled": 0}]},
+                       {"restart": restart | {"after_kill": review.publications(1)}}):
+            with self.assertRaises(ValueError):
+                review.paradox_soak(report | change)
