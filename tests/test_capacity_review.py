@@ -3,7 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "scripts"), *sys.path]):
     import review_capacity as review
@@ -147,3 +147,31 @@ class ParadoxTests(unittest.TestCase):
                        {"restart": restart | {"after_kill": review.publications(1)}}):
             with self.assertRaises(ValueError):
                 review.paradox_soak(report | change)
+
+
+class EvidenceBindingTests(unittest.TestCase):
+    def test_ticks_and_totals_are_independent_of_the_displayed_duration(self):
+        original = {"minimum_seconds": 3600, "ticks_per_second": 100, "cpu_ticks": 360000,
+                    "workload": "registered_diffs", "trials": 910, "failures": 0}
+        recorded = {"workload": "registered_diffs", "cases": 910, "cpu_seconds": 3600.0, "failures": 0}
+        self.assertEqual(review.cpu_workload(original, recorded), 910)
+        for change in ({"cpu_ticks": 359999}, {"ticks_per_second": 0}, {"trials": 900}, {"failures": 1}):
+            with self.assertRaises(ValueError):
+                review.cpu_workload(original | change, recorded)
+
+    def test_measurements_must_be_unique_and_match_the_frozen_executable(self):
+        bundle = Mock()
+        bundle.load.return_value = {"source_commit": "source", "build_sha256": "rebuild"}
+        manifest = {"packages": {"blackbox": {"members": {"bin/blackbox": {"sha256": "candidate"}}}}}
+        for files in (["bbx-3-capacity.json"], ["old/bbx-3-capacity.json", "new/bbx-3-capacity.json"]):
+            with self.assertRaises(ValueError):
+                review.performance(bundle, {"commit": "source"}, manifest, "blackbox", files)
+
+    def test_two_core_comparison_cannot_replace_the_hosted_reference(self):
+        results = [({"first": "a"}, []), ({"first": "b"}, [])]
+        with patch.object(review, "campaign", side_effect=results):
+            with self.assertRaises(ValueError):
+                review.paradox({"passed": True}, {"passed": True})
+        with patch.object(review, "campaign", return_value=results[0]):
+            with self.assertRaises(ValueError):
+                review.paradox({"passed": False}, {"passed": True})

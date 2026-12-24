@@ -240,3 +240,71 @@ def paradox_soak(report):
             and restart["retry"]["verdict"] == "violated" and restart["retry"]["reason"] == "duplicate_effect",
             "Invalid Paradox restart observations")
     return {key: sum(part[key] for part in segments) for key in ("calls", "cancelled", "uncancelled")}
+
+
+def cpu_workload(row, recorded):
+    ticks, rate = row["cpu_ticks"], row["ticks_per_second"]
+    require(type(ticks) is int and type(rate) is int and rate > 0 and ticks >= 3600 * rate
+            and row["minimum_seconds"] == 3600 and recorded["cpu_seconds"] == ticks / rate,
+            "Incomplete CPU hour")
+    count = row["cases"] if "cases" in row else row["trials"]
+    require(type(count) is int and count > 0 and count == recorded["cases"]
+            and row["workload"] == recorded["workload"] and row["failures"] == recorded["failures"] == 0,
+            "Incorrect workload, case count or failure total")
+    return count
+
+
+def cpu_reports(bundle, suite, product, paths):
+    binding = bundle.load(paths["fuzz-source-bindings.json"])
+    require(binding["candidate_source"] == suite["commit"] and binding["manifest_sha256"] == suite["build_sha256"],
+            "Wrong source binding")
+    required = {"entropy": {"source_parsers", "registered_diffs"},
+                "paradox": {"history_parsers", "verdict_transitions"}}[product]
+    counts = {}
+    for run in binding["same_source_inputs"][product]["runs"]:
+        kind = run["workload"]
+        require(kind in required and kind not in counts, "Repeated or unexpected CPU workload")
+        name = paths[f"{product[:3]}-3-{kind}.json"]
+        require(bundle.files[name] == run["report_sha256"], "Different CPU report")
+        counts[kind] = cpu_workload(bundle.load(name), run)
+    require(counts.keys() == required, "Missing CPU workload")
+    return counts
+
+
+def performance(bundle, suite, manifest, product, evidence):
+    # Paradox places a separate package record alongside each hosted run.
+    by_file = {}
+    packages = set()
+    for path in evidence:
+        name = path.split("/")[-1]
+        if name == "par-3-package.json":
+            packages.add(path)
+        else:
+            require(name not in by_file, "Duplicate measurement report")
+            by_file[name] = path
+    executable = manifest["packages"][product]["members"][f"bin/{product}"]["sha256"]
+
+    def measurement(name):
+        report = bundle.load(by_file[name])
+        key = "binary_sha256" if name == "ent-3-soak.json" else "build_sha256"
+        require(report["source_commit"] == suite["commit"] and report[key] == executable,
+                "Measurement differs from the package")
+        return report
+
+    if product == "blackbox":
+        return {"capacity": blackbox(measurement("bbx-3-capacity.json")),
+                "accuracy": accuracy(measurement("bbx-3-accuracy.json"))}
+    cpu = cpu_reports(bundle, suite, product, by_file)
+    if product == "entropy":
+        return {"capacity": entropy(measurement("ent-3-performance.json")), "cpu_cases": cpu,
+                "soak": entropy_soak(measurement("ent-3-soak.json"))}
+    require(len(packages) == 2 and packages == {
+        by_file[name].rsplit("/", 1)[0] + "/par-3-package.json"
+        for name in ("par-3-qualification.json", "par-3-soak.json")}, "Missing hosted package records")
+    for name in packages:
+        require(bundle.load(name) == {
+            "source_commit": suite["commit"], "manifest_sha256": suite["build_sha256"],
+            "archive_sha256": suite["packages"]["paradox"], "build_sha256": executable,
+        }, "Wrong Paradox package")
+    return {"capacity": paradox(measurement("par-3-qualification.json"), measurement("par-3-two-core-lab.json")),
+            "soak": paradox_soak(measurement("par-3-soak.json")), "cpu_cases": cpu}

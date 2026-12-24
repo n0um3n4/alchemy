@@ -14,6 +14,7 @@ from package_candidates import MANIFEST, PRODUCT_FILES, REVISION, checksum, enco
 from plan import CHECKS
 from rehearse_installs import PROFILES, executable_digests, validate_install
 from review_ack import capacity, soak
+from review_capacity import performance
 from review_withdrawal import withdrawal
 
 
@@ -383,6 +384,11 @@ def review(args):
         supplemental = handoff(bundle, supplement, suite, manifest)
     with checking("ACKcident replay"):
         ack = ackcident(bundle, evidence["ackcident"], images)
+    measurements = {}
+    for product in ("blackbox", "entropy", "paradox"):
+        with checking(f"{product} performance replay"):
+            require(states[product]["performance"] == "verified", "Unexpected performance state")
+            measurements[product] = performance(bundle, suite, manifest, product, evidence[product]["performance"])
     with checking("Synapse replay"):
         syn = synapse(bundle, evidence["synapse"]["performance"], states["synapse"]["performance"])
     return {
@@ -390,7 +396,7 @@ def review(args):
         "source_commit": suite["commit"], "manifest_sha256": suite["build_sha256"],
         "suite_sha256": bundle.files["suite.json"], "inventory_sha256": bundle.pin,
         "supplement_sha256": supplement.pin, "trusted_root_sha256": trust_digest,
-        "integration": integrated, "handoff": supplemental, "ackcident": ack, "synapse": syn,
+        "integration": integrated, "handoff": supplemental, "ackcident": ack, "synapse": syn, **measurements,
     }
 
 
