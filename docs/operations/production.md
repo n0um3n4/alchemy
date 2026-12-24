@@ -31,6 +31,8 @@ Collect revision, bounds and workload hashes, hardware, process limits, tuning, 
 
 ## Operating and responding
 
+Use the [rollout and support rehearsal](rollout.md) to exercise these decisions locally with `make test-canary`. Use the [offline distribution rehearsal](candidate-packages.md#offline-distribution-rehearsal) to verify the transfer and repeat installation before the independent review.
+
 Use bounded-cardinality metrics for request rate, latency by tool, admission refusals, in-flight work, queue age, saturated resources, cleanup failures, expired leases, inconclusive verdicts and unavailable evidence. Keep work IDs in redacted diagnostic logs. Define a health probe, readiness condition, drain method and operator override for each package. Publish job and artifact retention separately. Test deletion under restart.
 
 During a 24-hour two-pool canary run an approved synthetic smoke workflow at least every five minutes. Pause on two consecutive unexpected smoke failures, a product threshold breach, or incomplete telemetry for ten minutes. Stop immediately on a correctness regression, ownership breach, secret exposure, evidence mismatch or unexplained destructive effect. Disable admission, preserve the relevant synthetic evidence, revoke the affected grant, isolate resources and page the named owner. Production users control rollout into their own environments.

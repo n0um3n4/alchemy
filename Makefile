@@ -377,6 +377,10 @@ ci: check ## Add optimized Rust tests and verify the CSV is current
 source-audit: ## Inspect the starter source archive and list Rust dependency licenses
 	$(PYTHON) scripts/check_source_archive.py
 
+.PHONY: test-canary
+test-canary: ## Replay the two-pool canary and escalation policy on a virtual clock
+	$(PYTHON) -m scripts.drill_canary
+
 release-check: ## Block on unfinished stories or missing reviewed evidence, never publish
 	$(PYTHON) scripts/plan.py release
 
