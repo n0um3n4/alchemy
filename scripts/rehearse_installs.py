@@ -14,6 +14,23 @@ from stage_distribution import Identity, verify_copy
 PROFILES = ("2025-11-25", "2026-07-28")
 
 
+def executable_digests(package):
+    return {Path(name).name: details["sha256"] for name, details in package["members"].items()
+            if name.startswith(("bin/", "libexec/"))}
+
+
+def validate_install(raw, product, version, package):
+    report = checked_json(raw, "install transcript")
+    require(b"synthetic_m5_reference_marker" not in raw, "Unredacted install transcript")
+    expected = executable_digests(package)
+    require(report["product"] == product and report["protocol_version"] == version
+            and report["package_sha256"] == package["sha256"] and report["installed_sha256"] == expected,
+            "Installed build or profile mismatch")
+    require(report["exit_code"] == 0 and report["uninstall"]["package_removed"] is True
+            and report["uninstall"]["owned_state_preserved"] is True, "Unverified uninstall")
+    return report
+
+
 def install(directory, product, version, package, reports):
     with TemporaryDirectory(prefix="alchemy-install-report-") as temp:
         output = Path(temp) / "install.json"
@@ -23,15 +40,7 @@ def install(directory, product, version, package, reports):
             "--packages", directory, "--protocol-version", version, "--output", output,
         ], check=True, timeout=120)
         raw = output.read_bytes()
-    report = checked_json(raw, "install transcript")
-    require(b"synthetic_m5_reference_marker" not in raw, "Unredacted install transcript")
-    expected = {Path(name).name: details["sha256"] for name, details in package["members"].items()
-                if name.startswith(("bin/", "libexec/"))}
-    require(report["product"] == product and report["protocol_version"] == version
-            and report["package_sha256"] == package["sha256"] and report["installed_sha256"] == expected,
-            "Installed build or profile mismatch")
-    require(report["exit_code"] == 0 and report["uninstall"]["package_removed"] is True
-            and report["uninstall"]["owned_state_preserved"] is True, "Unverified uninstall")
+    report = validate_install(raw, product, version, package)
     name = f"{version}-{product}.json"
     with (reports / name).open("xb") as file:
         file.write(raw)
