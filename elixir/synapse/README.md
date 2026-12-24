@@ -62,6 +62,14 @@ For an existing lab, drain the older processes and apply `priv/leases.sql` as th
 
 Use a dedicated Linux x86-64 host with 12 available logical CPUs, at least 22 GiB available for the lab, and 512 MiB free on an SSD for the temporary PostgreSQL image. It needs unprivileged namespaces, access to KVM and `/dev/net/tun`, a user systemd manager, and a matching running kernel and modules. Install QEMU, BusyBox, `cpio`, `iproute2`, `ping`, `socat`, OpenSSL, `e2fsprogs`, the pinned OTP and PostgreSQL 18 tools. Verify the candidate manifest attestation and package archives before using them. [Package verification](../../docs/operations/candidate-packages.md)
 
+From the repository root, check a proposed runner before transferring packages or starting guests.
+
+```sh
+python3 scripts/synapse_reference/preflight.py --database-scratch /path/on/local-ssd
+```
+
+The preflight reports available resources, missing tools and failed or unconfirmed prerequisites together. It checks namespace creation with an empty command and queries the local user manager. It returns nonzero on any blocker. It reserves no resources. Confirm the host is dedicated, the storage is local SSD and the user manager can allocate the full lab before starting. Only the actual trials measure network and scheduler performance.
+
 ```sh
 python3 scripts/synapse_reference/run.py /path/to/verified-candidates \
   --output dist/syn-3-reference --database-scratch /path/on/local-ssd
