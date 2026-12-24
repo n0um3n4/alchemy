@@ -88,3 +88,78 @@ class WithdrawalTest(unittest.TestCase):
         rows[0].update(seed=1, key=rows[1]["key"])
         with self.assertRaisesRegex(ValueError, "canary"):
             review.check_canary(rows, audit(50), set())
+
+
+def matrix():
+    return [dict(case(cell, seed, f"prior_{backend}_{cell}_{seed}"), backend=backend, group="previous",
+                 key=f"previous_{backend}_case_{cell}_{seed}") for backend in ("otp", "rabbitmq")
+            for cell in range(8) for seed in range(125)]
+
+
+def failure_and_retry():
+    cases = matrix()
+    rows = [cases[125 * cell + seed] for cell, seed in ((4, 15), (0, 98), (7, 42), (6, 48))]
+    wave = []
+    for number, row in enumerate(rows, start=1):
+        wave += call(number, "ackcident_run", review.arguments(row), {"run_id": row["run_id"], "state": "admitted"})
+    for number, row in enumerate(rows, start=5):
+        body = review.status(row) if number > 5 else {"state": "running", "run_id": row["run_id"]}
+        wave += call(number, "ackcident_status", {"run_id": row["run_id"]}, body)
+    failed = {**rows[0], "state": "overdue", "elapsed_ms": 35069, "journal": ["running", None, None]}
+    excluded = {"passed": False, "failure": {"kind": "AssertionError"},
+                "failed_wave": {"backend": "otp", "stage": "previous", "wire": wave,
+                                "observations": [{k: v for k, v in failed.items() if k != "backend"}]},
+                "cases": [*rows[1:], failed]}
+    counts = {row["run_id"]: row["database_counts"] for row in rows}
+    retry = {"cases": rows[::-1], "passed": True, "changed_input": "conflict",
+             "before_counts": counts, "after_counts": counts.copy(), "before_audit": audit(4), "audit": audit(4),
+             "before_artifacts": artifacts(rows), "after_artifacts": artifacts(rows),
+             "retries": {row["key"]: review.status(row) for row in rows}, "before": "A", "after": "B"}
+    return excluded, retry
+
+
+class WithdrawalMatrixTest(unittest.TestCase):
+    def test_final_matrix_and_cleanup(self):
+        report = {"cases": [{}] * 51 + matrix(), "audit": audit(2052), "remaining_broker_queues": 0,
+                  "passed": True, "matrix_journal_runs": {"otp": 1000, "rabbitmq": 1000}}
+        review.check_rollback(report, set())
+        report["remaining_broker_queues"] = 1
+        with self.assertRaises(ValueError):
+            review.check_rollback(report, set())
+        report["remaining_broker_queues"] = 0
+        report["cases"].pop()
+        with self.assertRaises(ValueError):
+            review.check_rollback(report, set())
+
+    def test_different_pool_and_same_candidate_required(self):
+        first = {"pool": "first", "report_sha256": "a" * 64}
+        report = {"pool": "second", "first_pool": first.copy(), "candidate": "A", "previous": "B",
+                  "stage": "rollback", "previous_trials_per_cell": 125}
+        review.check_link(report, first, "A", "B")
+        for update in ({"pool": "first"}, {"candidate": "other"}, {"previous": "A"},
+                       {"first_pool": first | {"report_sha256": "b" * 64}}):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                review.check_link(report | update, first, "A", "B")
+
+    def test_preserve_failure_and_derive_retry_inputs_from_wire(self):
+        failure, retry = failure_and_retry()
+        wave, elapsed = review.excluded_wave(failure)
+        self.assertEqual(elapsed, 35069)
+        review.check_retry(retry, wave, "A", "B", set())
+        with self.assertRaises(ValueError):
+            review.check_retry(retry, wave, "B", "A", set())
+        failure["passed"] = True
+        with self.assertRaises(ValueError):
+            review.excluded_wave(failure)
+
+    def test_retries_cannot_change_evidence_or_business_effects(self):
+        for mutate in (lambda r: r.update(changed_input="accepted"),
+                       lambda r: r["cases"][0].update(seed=99),
+                       lambda r: r["before_artifacts"]["histories"].popitem(),
+                       lambda r: r["after_counts"].popitem(),
+                       lambda r: next(iter(r["retries"].values())).update(state="running")):
+            failure, retry = failure_and_retry()
+            wave, _ = review.excluded_wave(failure)
+            mutate(retry)
+            with self.subTest(change=mutate.__code__.co_firstlineno), self.assertRaises(ValueError):
+                review.check_retry(retry, wave, "A", "B", set())

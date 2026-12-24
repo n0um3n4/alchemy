@@ -4,7 +4,8 @@ import re
 from typing import NamedTuple
 
 from demo import checked_json
-from review_ack import BACKENDS, check_audit, check_restart, check_run, natural, require
+from review_ack import (BACKENDS, check_audit, check_counts, check_matrix, check_restart,
+                        check_run, counts, natural, require)
 
 
 class Call(NamedTuple):
@@ -120,3 +121,110 @@ def handoff(report, seen):
     require(after[-1].result == status(smoke), "Smoke run did not complete")
     return {"recovery_ms": recovery["recovery_ms"], "saved_pairs": 50, "interrupted": recovery["failure_code"],
             "last_candidate_request": before[-1].number, "last_smoke_request": after[-1].number}
+
+
+def check_link(report, first, candidate, prior):
+    require(report["stage"] == "rollback" and report["pool"] and report["pool"] != first["pool"]
+            and report["first_pool"] == first and report["candidate"] == candidate
+            and report["previous"] == prior and report["previous_trials_per_cell"] == 125,
+            "Wrong package, canary digest or rollback pool")
+
+
+def check_rollback(report, seen):
+    rows = report["cases"][51:]
+    require(report["passed"] is True and "failure" not in report and len(rows) == 2000,
+            "Incomplete rollback matrix")
+    for backend in BACKENDS:
+        check_matrix([row for row in rows if row["backend"] == backend], seen, group="previous", backend=backend)
+    require(report["matrix_journal_runs"] == {"otp": 1000, "rabbitmq": 1000}
+            and natural(report["remaining_broker_queues"]) and report["remaining_broker_queues"] == 0,
+            "Rollback journal or broker cleanup mismatch")
+    check_audit(report["audit"], len(report["cases"]) + 1)
+
+
+def excluded_wave(report):
+    """Recover the four original inputs from the failed older controller, in admission order."""
+    failure = report["failed_wave"]
+    require(report["passed"] is False and "failure" in report and failure["backend"] == "otp"
+            and failure["stage"] == "previous" and len(failure["observations"]) == 1,
+            "Missing excluded controller failure")
+    overdue = failure["observations"][0]
+    require(overdue["state"] == "overdue" and overdue["journal"] == ["running", None, None]
+            and natural(overdue["elapsed_ms"]) and overdue["elapsed_ms"] > 30000,
+            "Missing overdue case")
+    check_counts(overdue["database_counts"], counts(4))
+    wave, admitted, latest = {}, {}, {}
+    for call in calls(failure["wire"]):
+        run = call.result["run_id"]
+        if call.name == "ackcident_run":
+            key = call.arguments["request_key"]
+            require(key not in wave and run not in latest and call.result["state"] == "admitted",
+                    "Repeated or missing admission")
+            wave[key] = call.arguments
+            admitted[key] = run
+        else:
+            require(call.name == "ackcident_status" and run in latest and call.arguments == {"run_id": run},
+                    "Unexpected poll in failed batch")
+        latest[run] = call.result
+    require(len(wave) == 4 and [request["seed"] for request in wave.values()] == [15, 98, 42, 48]
+            and latest[overdue["run_id"]]["state"] == "running"
+            and sum(result["state"] == "completed" for result in latest.values()) == 3,
+            "Unexpected failed batch")
+    require(overdue["key"] == "previous_otp_case_4_15" and admitted[overdue["key"]] == overdue["run_id"]
+            and wave[overdue["key"]] == arguments({**overdue, "backend": failure["backend"]}),
+            "Overdue input changed")
+    batch = report["cases"][-4:]
+    require({row["key"]: row["run_id"] for row in batch} == admitted, "Recorded batch differs from admissions")
+    for row in batch:
+        if row["run_id"] == overdue["run_id"]:
+            require(row["state"] == "overdue" and row["elapsed_ms"] == overdue["elapsed_ms"],
+                    "Overdue observation differs from case")
+        else:
+            require(latest[row["run_id"]] == status(row), "Recorded batch differs from terminal status")
+    return wave, overdue["elapsed_ms"]
+
+
+def check_retry(report, wave, before, after, seen):
+    require(report["before"] == before and report["after"] == after and report["passed"] is True
+            and "failure" not in report and report["changed_input"] == "conflict", "Invalid package retry")
+    rows = report["cases"]
+    require(len(rows) == len(wave) and {row["key"]: arguments(row) for row in rows} == wave,
+            "Retry inputs differ from failed wave")
+    expected = {}
+    for row in rows:
+        cell = check_run(row, seen)
+        require(row["key"] == f"previous_otp_case_{cell}_{row['seed']}" and row["backend"] == "otp",
+                "Retry scenario changed")
+        expected[row["run_id"]] = counts(cell)
+    require(report["retries"] == {row["key"]: status(row) for row in rows}, "Retry changed a run or outcome")
+    for field in ("before_counts", "after_counts"):
+        require(set(report[field]) == set(expected), "Unexpected retry run set")
+        for run, count in expected.items():
+            check_counts(report[field][run], count)
+    check_artifacts(report["before_artifacts"], rows)
+    require(report["before_artifacts"] == report["after_artifacts"], "Retry artifacts changed")
+    check_audit(report["before_audit"], len(rows))
+    check_audit(report["audit"], len(rows))
+
+
+def withdrawal(images, first, digest, restored, excluded, downgrade, upgrade):
+    candidate, prior, older = (images[key] for key in ("candidate", "previous", "earlier"))
+    require(first["stage"] == "canary" and first["pool"] and first["passed"] is True
+            and "failure" not in first and first["candidate"] == candidate, "Invalid first-pool canary")
+    seen = set()
+    check_canary(first["cases"], first["canary_audit"], seen)
+    link = {"pool": first["pool"], "report_sha256": digest}
+    check_link(restored, link, candidate, prior)
+    recovery = handoff(restored, seen)
+    check_rollback(restored, seen)
+    check_link(excluded, link, candidate, older)
+    rejected = handoff(excluded, seen)
+    wave, elapsed = excluded_wave(excluded)
+    check_retry(downgrade, wave, candidate, prior, seen)
+    check_retry(upgrade, wave, prior, candidate, seen)
+    return {"first_pool_sha256": digest, "canary_per_pool": len(first["cases"]),
+            "same_controller": candidate["controller_sha256"] == prior["controller_sha256"],
+            "restored": {**recovery, "matrix": restored["matrix_journal_runs"],
+                         "reconciled": restored["audit"]["runs_reconciled"]},
+            "excluded": {**rejected, "overdue_ms": elapsed},
+            "retried_per_direction": len(wave)}
