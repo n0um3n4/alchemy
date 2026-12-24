@@ -1,13 +1,20 @@
 """Replay recorded M5 evidence offline. This tool never issues an approval."""
+import argparse
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
+import sys
+import tarfile
 
 from check_candidate_advisories import OSV, packages_by_component
 from check_candidate_provenance import INTEGRATION_WORKFLOW, PACKAGE_WORKFLOW, verify_subject
 from demo import checked_json
-from package_candidates import MANIFEST, PRODUCT_FILES, REVISION, checksum, require, verify
+from package_candidates import MANIFEST, PRODUCT_FILES, REVISION, checksum, encoded, require, verify
 from plan import CHECKS
 from rehearse_installs import PROFILES, executable_digests, validate_install
+from review_ack import capacity, soak
+from review_withdrawal import withdrawal
 
 
 class Inventory:
@@ -276,3 +283,133 @@ def handoff(bundle, supplement, suite, manifest):
     return {**installs(supplement, index, manifest),
             **advisory_scope(supplement.load("candidate-advisories.json"),
                              supplement.load("advisory-scope.json"), packages, suite)}
+
+
+def ackcident(bundle, evidence, images):
+    workload = by_name(evidence["performance"])
+    recovery = by_name(evidence["recovery"])
+    first = recovery["ack-3-canary.json"]
+    excluded = images["earlier"]["source_commit"][:7]
+    return {
+        "packages": images,
+        "workload": capacity(bundle.load(workload["ack-3-workload.json"]), images["candidate"]),
+        "soak": soak(bundle.load(workload["ack-3-soak.json"]), images["candidate"]),
+        "withdrawal": withdrawal(
+            images, bundle.load(first), bundle.files[first], bundle.load(recovery["ack-rollback.json"]),
+            bundle.load(recovery[f"ack-rollback-to-{excluded}.json"]),
+            bundle.load(recovery["ack-keys-downgrade.json"]), bundle.load(recovery["ack-keys-upgrade.json"])),
+    }
+
+
+def trial_results(summary, digests):
+    # Trial filenames change when moving a bundle. Compare the results by digest.
+    records = {row["sha256"]: {k: v for k, v in row.items() if k != "file"} for row in summary["trials"]}
+    require(len(records) == len(summary["trials"]) == len(digests) and set(records) == set(digests),
+            "Missing, repeated or unrelated Synapse trial")
+    require(all(row["status"] in {"incomplete", "passed", "network_limit_exceeded"} for row in records.values()),
+            "Invalid Synapse trial")
+    passing = sum(row["status"] == "passed" for row in records.values())
+    require(summary["passing_trials"] == passing and summary["required_passing_trials"] == 3,
+            "Incorrect Synapse trial count")
+    return records
+
+
+def synapse(bundle, evidence, state):
+    paths = [name for name in evidence if re.fullmatch(r"reports/syn-3-reference-[^/]+/trial-[0-9]+/result.json", name)]
+    digests = [bundle.files[name] for name in paths]
+    require(digests, "Missing reference trials")
+    reviews = by_name([name for name in evidence if not name.endswith("/result.json")])
+    # The existing reviewer relies on assertions and has its own script imports.
+    result = subprocess.run([
+        sys.executable, "-E", "-B", Path(__file__).with_name("synapse_reference") / "review.py",
+        bundle.root / "packages/candidate", *(bundle.root / name for name in paths),
+    ], capture_output=True, timeout=180)
+    replay = checked_json(result.stdout, "Synapse trial replay")
+    trials = trial_results(replay, digests)
+    # The first archived reviewer predates the timing and CPU fields. The
+    # independence replay added timing, but only the current one emits CPU layout.
+    for report, newer_fields in (("recomputed.json", {"cpu_layout", "loss_at_ms", "restart_after_ms"}),
+                                 ("independence.json", {"cpu_layout"})):
+        recorded = bundle.load(reviews[report])
+        projected = {digest: {k: v for k, v in row.items() if k not in newer_fields}
+                     for digest, row in trials.items()}
+        require(projected == trial_results(recorded, digests)
+                and all(replay[key] == recorded[key] for key in
+                        ("source_commit", "manifest_sha256", "build_sha256", "schema_sha256")),
+                "Synapse results differ from the archived review")
+    blocked = replay["passing_trials"] < 3
+    require(result.returncode == int(blocked) and state == ("blocked" if blocked else "verified"),
+            "Synapse gate differs from trial results")
+    return {"required_passing_trials": 3, "passing_trials": replay["passing_trials"],
+            "trials": [{key: row[key] for key in ("sha256", "status", "peak_round_trip_ms") if key in row}
+                       for row in sorted(trials.values(), key=lambda row: row["sha256"])]}
+
+
+class ReplayError(ValueError):
+    pass
+
+
+@contextmanager
+def checking(stage):
+    try:
+        yield
+    except (AttributeError, IndexError, KeyError, OSError, OverflowError, RecursionError, TypeError,
+            ValueError, subprocess.SubprocessError, tarfile.TarError):
+        # Exceptions can contain report data. Only print the local stage name.
+        raise ReplayError(f"M5 replay failed during {stage}.") from None
+
+
+def review(args):
+    trust = args.trusted_root
+    with checking("inventory verification"):
+        require(trust.is_file() and all(not trust.resolve().is_relative_to(path.resolve())
+                                        for path in (args.bundle, args.supplement)), "Use a separate trust root")
+        bundle = Inventory(args.bundle, args.inventory_sha256)
+        supplement = Inventory(args.supplement, args.supplement_sha256)
+        suite = bundle.load("suite.json")
+        trust_digest = checksum(trust)
+    with checking("package and workflow verification"):
+        images = package_sets(bundle, suite, trust)
+        manifest = bundle.load(f"packages/candidate/{MANIFEST}")
+        require(sorted(manifest["mcp_versions"]) == list(PROFILES), "Wrong candidate protocol versions")
+        hosted = signed_subject(bundle, trust, suite["hosted_integration"], "integration/m4-manifest.json",
+                                suite["commit"], INTEGRATION_WORKFLOW)
+        require(checksum(trust) == trust_digest, "Trust root changed")
+    with checking("product evidence verification"):
+        states, evidence = product_records(bundle, suite, manifest)
+    with checking("integration replay"):
+        integrated = integration(bundle, suite, manifest, hosted)
+    with checking("installation and advisory checks"):
+        supplemental = handoff(bundle, supplement, suite, manifest)
+    with checking("ACKcident replay"):
+        ack = ackcident(bundle, evidence["ackcident"], images)
+    with checking("Synapse replay"):
+        syn = synapse(bundle, evidence["synapse"]["performance"], states["synapse"]["performance"])
+    return {
+        "review_only": True, "independent_review_required": True, "draft_checks": states,
+        "source_commit": suite["commit"], "manifest_sha256": suite["build_sha256"],
+        "suite_sha256": bundle.files["suite.json"], "inventory_sha256": bundle.pin,
+        "supplement_sha256": supplement.pin, "trusted_root_sha256": trust_digest,
+        "integration": integrated, "handoff": supplemental, "ackcident": ack, "synapse": syn,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("--inventory-sha256", required=True)
+    parser.add_argument("--supplement", type=Path, required=True)
+    parser.add_argument("--supplement-sha256", required=True)
+    parser.add_argument("--trusted-root", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        report = review(args)
+    except ReplayError as error:
+        print(error, file=sys.stderr)
+        return 2
+    sys.stdout.buffer.write(encoded(report))
+    return int(any("blocked" in checks.values() for checks in report["draft_checks"].values()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

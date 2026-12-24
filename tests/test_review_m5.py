@@ -184,3 +184,81 @@ class HandoffTests(unittest.TestCase):
                        {"matched_packages": {}, "public_advisories": {}}):
             with self.assertRaises(ValueError):
                 review.advisory_scope(scan, scope | change, packages, suite)
+
+
+class SynapseResultsTests(unittest.TestCase):
+    def setUp(self):
+        self.digests = ["a", "b", "c"]
+        self.data = {"passing_trials": 1, "required_passing_trials": 3, "trials": [
+            {"file": "old/A", "sha256": "a", "status": "incomplete"},
+            {"file": "old/B", "sha256": "b", "status": "passed", "peak_round_trip_ms": 1.55},
+            {"file": "old/C", "sha256": "c", "status": "network_limit_exceeded", "peak_round_trip_ms": 3.93},
+        ]}
+
+    def test_report_location_and_order_can_change(self):
+        moved = [item | {"file": "copy"} for item in reversed(self.data["trials"])]
+        self.assertEqual(review.trial_results(self.data, self.digests),
+                         review.trial_results(self.data | {"trials": moved}, self.digests))
+
+    def test_missing_repeated_and_miscounted_trials_fail(self):
+        rows = self.data["trials"]
+        for change in ({"passing_trials": 3}, {"required_passing_trials": 1},
+                       {"trials": rows[:2]}, {"trials": rows[:2] + [rows[1]]}):
+            with self.assertRaises(ValueError):
+                review.trial_results(self.data | change, self.digests)
+
+    def test_blocked_trial_is_reported_but_changed_measurement_is_invalid(self):
+        inventory = Mock(spec=review.Inventory)
+        inventory.root = Path("/synthetic")
+        inventory.files = {f"reports/syn-3-reference-lab/trial-{i}/result.json": digest
+                           for i, digest in enumerate(self.digests)}
+        inventory.load.return_value = self.data | {k: "same" for k in (
+            "source_commit", "manifest_sha256", "build_sha256", "schema_sha256")}
+        evidence = [*inventory.files, "reports/syn-3-portable-lab/trial-1/result.json", "test/recomputed.json",
+                    "test/independence.json"]
+        with patch.object(review.subprocess, "run") as run:
+            replay = inventory.load.return_value.copy()
+            replay["trials"] = [item | {"cpu_layout": {}} for item in self.data["trials"]]
+            run.return_value = Mock(returncode=1, stdout=review.encoded(replay))
+            result = review.synapse(inventory, evidence, "blocked")
+            self.assertEqual(result["passing_trials"], 1)
+            self.assertFalse(any("portable" in str(arg) for arg in run.call_args.args[0]))
+            with self.assertRaises(ValueError):
+                review.synapse(inventory, evidence, "verified")
+            self.data["trials"][2]["peak_round_trip_ms"] = 4
+            with self.assertRaises(ValueError):
+                review.synapse(inventory, evidence, "blocked")
+
+
+class ReviewerTests(unittest.TestCase):
+    def test_trust_from_either_input_is_rejected_before_loading_reports(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            for folder in ("draft", "supplement"):
+                trust = root / folder / "trust.jsonl"
+                trust.parent.mkdir()
+                trust.touch()
+                args = Mock(bundle=root / "draft", supplement=root / "supplement", trusted_root=trust)
+                with patch.object(review, "Inventory") as inventory:
+                    with self.assertRaisesRegex(review.ReplayError, "inventory"):
+                        review.review(args)
+                    inventory.assert_not_called()
+
+    def test_only_the_failed_stage_is_disclosed(self):
+        with self.assertRaises(review.ReplayError) as failure:
+            with review.checking("ACKcident replay"):
+                raise ValueError("synthetic exception data")
+        self.assertEqual(str(failure.exception), "M5 replay failed during ACKcident replay.")
+
+    def test_cli_distinguishes_a_blocked_draft_from_an_invalid_copy(self):
+        command = ["review_m5", "root", "--inventory-sha256", "a", "--supplement", "extra",
+                   "--supplement-sha256", "b", "--trusted-root", "root-file"]
+        for code, state in ((0, "review_pending"), (1, "blocked"), (2, None)):
+            with patch.object(sys, "argv", command), patch.object(review, "review") as run, \
+                    patch.object(sys, "stdout") as out, patch.object(sys, "stderr"):
+                if state is None:
+                    run.side_effect = review.ReplayError("invalid")
+                else:
+                    run.return_value = {"draft_checks": {"synapse": {"performance": state}}}
+                self.assertEqual(review.main(), code)
+                self.assertEqual(out.buffer.write.called, code != 2)
