@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from tests.test_source_archive import REVISION, snapshot
+
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "scripts"), *sys.path]):
     import package_candidates as packages
     import rehearse_installs as rehearsal
@@ -24,7 +26,8 @@ class DistributionTest(unittest.TestCase):
         trust.write_text("synthetic root")
         (self.inputs / "attestation.jsonl").write_text("synthetic bundle")
         (self.inputs / "scratch").write_text("must stay local")
-        revision = packages.checked_output("git", "rev-parse", "HEAD")
+        revision = REVISION
+        self.enterContext(patch.object(stage, "snapshot", return_value=snapshot()))
         manifest = {"schema_version": 1, "stage": "qualification", "source_commit": revision,
                     "platform": packages.PLATFORM, "mcp_versions": ["2025-11-25", "2026-07-28"],
                     "packages": {}}
